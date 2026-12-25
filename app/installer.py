@@ -484,7 +484,7 @@ def _verify_archive_structure(archive_path: Path) -> None:
     stripped = head.lstrip().lower()
     if stripped.startswith((b"<!doctype", b"<html", b"<?xml")):
         raise ValueError("Downloaded an HTML/XML page instead of an archive.")
-    low_name = archive_path.name.lower()
+    low_name = archive_path.name.lower().removesuffix(".part")
     if low_name.endswith((".tar.gz", ".tgz")):
         if not head.startswith(b"\x1f\x8b"):
             raise ValueError("Downloaded file is missing a valid gzip header.")
