@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="csrf-token" content="__CSRF_TOKEN__" />
+  <meta name="theme-color" content="#010409" />
+  <title>OSINT · Tools</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="site-shell">
+    <header class="site-header" id="siteHeader">
+      <div class="nav-inner">
+        <button class="brand-logo" type="button" data-view-trigger="overview" title="OSINT">
+          <span class="kali-logo-box">OSINT</span>
+        </button>
+
+        <nav class="top-nav" id="topNav" aria-label="Primary navigation">
+          <button class="nav-item" data-view="find" type="button">Find</button>
+          <button class="nav-item" data-view="geophoto" type="button">Geo</button>
+          <button class="nav-item" data-view="telegram" type="button">Telegram</button>
+          <button class="nav-item" data-view="cases" type="button">Cases</button>
+          <button class="nav-item" data-view="workflows" type="button">Chains</button>
+          <button class="nav-item" data-view="monitor" type="button">Monitor</button>
+          <button class="nav-item active" data-view="overview" type="button">Tools</button>
+          <button class="nav-item" data-view="downloads" type="button">
+            Downloads
+            <span class="nav-badge" id="navDownloadBadge">0</span>
+          </button>
+          <button class="nav-item" data-view="history" type="button">History</button>
+          <button class="nav-item" data-view="settings" type="button">Settings</button>
+        </nav>
+
+        <div class="nav-actions">
+          <div class="mode-switch" id="modeSwitch" role="group" aria-label="Interface mode">
+            <button class="mode-btn active" type="button" data-mode="basic" title="Basic mode: no terminal, automatically filtered plain results">Basic</button>
+            <button class="mode-btn" type="button" data-mode="advanced" title="Advanced mode: raw terminal output as-is">Advanced</button>
+          </div>
+          <div class="mode-switch lang-switch" id="langSwitch" role="group" aria-label="Language" data-i18n-skip="1">
+            <button class="mode-btn active" type="button" data-lang="en" title="English">EN</button>
+            <button class="mode-btn" type="button" data-lang="ru" title="Русский">RU</button>
+          </div>
+          <button class="nav-search-btn" id="openPalette" type="button" title="Quick switcher (Ctrl+K)">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+              <circle cx="11" cy="11" r="7"></circle><path d="M21 21l-4.35-4.35"></path>
+            </svg>
+            <kbd>Ctrl+K</kbd>
+          </button>
+          <button class="icon-btn notif-btn" id="notifBtn" type="button" title="Notifications" aria-label="Notifications">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"></path>
+              <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
+            </svg>
+            <span class="notif-badge hidden" id="notifBadge">0</span>
+          </button>
+          <button class="status-pill" id="globalInstallPill" type="button" title="Open Downloads">
+            <span class="dot dot-muted"></span>
+            <span>Loading…</span>
+          </button>
+          <button class="icon-btn mobile-menu" id="mobileMenuBtn" type="button" title="Menu" aria-label="Menu">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <path d="M3 6h18M3 12h18M3 18h18"></path>
+            </svg>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main class="site-main" id="content"></main>
+
+    <footer class="site-footer">
+      <div class="footer-inner">
+        <div class="footer-brand">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 2l8 3.6v5.8c0 5.1-3.4 9.2-8 10.6-4.6-1.4-8-5.5-8-10.6V5.6L12 2z"></path>
+            <polyline points="8.5 10 11.2 12.2 8.5 14.4"></polyline>
+            <line x1="12.5" y1="14.4" x2="15.8" y2="14.4"></line>
+          </svg>
+          <span>OSINT · Open-Source Launcher</span>
+          <span class="footer-sep">·</span>
+          <span class="conn-indicator" id="sseStatus">
+            <span class="dot dot-muted"></span>
+            <span>Connecting…</span>
+          </span>
+          <span class="footer-sep">·</span>
+          <button class="footer-link-btn" id="footerLawfulBtn" type="button" title="Review Lawful Use statement">Lawful Use</button>
+          <button class="footer-scope-pill" id="footerScopePill" type="button" title="Open Security &amp; Target Scope in Settings">Private IPs: Blocked</button>
+        </div>
+
+        <label class="darkmode-switch" title="Switch Light / Dark theme">
+          <span class="dm-label">LIGHT</span>
+          <input type="checkbox" id="themeToggle" checked />
+          <span class="dm-track"><span class="dm-thumb"></span></span>
+          <span class="dm-label">DARK</span>
+        </label>
+      </div>
+      <div class="offsec-strip">
+        <span>Inspired by kali.org design · Windows &amp; Linux · </span>
+        <button class="offsec-link-btn" id="stripLawfulBtn" type="button">Authorized &amp; Lawful Use Only</button>
+        <span> · GPL-3.0 · AS IS · 127.0.0.1</span>
+      </div>
+    </footer>
+  </div>
+
+  <div class="palette-backdrop hidden" id="paletteBackdrop">
+    <div class="palette" role="dialog" aria-modal="true" aria-label="Quick switcher">
+      <div class="palette-search-row">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+          <circle cx="11" cy="11" r="7"></circle><path d="M21 21l-4.35-4.35"></path>
+        </svg>
+        <input class="palette-input" id="paletteInput" type="text" placeholder="Jump to tool or page…" autocomplete="off" />
+      </div>
+      <div class="palette-list" id="paletteList"></div>
+      <div class="palette-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> Move</span>
+        <span><kbd>Enter</kbd> Open</span>
+        <span><kbd>Esc</kbd> Close</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop hidden" id="consentBackdrop">
+    <div class="modal" id="consentModal" role="dialog" aria-modal="true" aria-label="Confirm BYOK Tool Download"></div>
+  </div>
+
+  <div class="notif-popover hidden" id="notifPopover" role="dialog" aria-label="Notifications"></div>
+
+  <div class="toast-stack" id="toastStack" aria-live="polite"></div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

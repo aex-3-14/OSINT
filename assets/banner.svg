@@ -1,0 +1,117 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="340" viewBox="0 0 1280 340" role="img" aria-labelledby="bannerTitle bannerDesc">
+  <title id="bannerTitle">OSINT Workbench</title>
+  <desc id="bannerDesc">Cross-platform web GUI unifying 36 open-source OSINT tools under GNU GPL-3.0.</desc>
+  <defs>
+    <linearGradient id="heroGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#102a56"/>
+      <stop offset="55%" stop-color="#1c4c9c"/>
+      <stop offset="100%" stop-color="#367bf0"/>
+    </linearGradient>
+    <linearGradient id="accentBar" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#2777ff"/>
+      <stop offset="100%" stop-color="#a400a4"/>
+    </linearGradient>
+    <radialGradient id="topGlow" cx="84%" cy="18%" r="48%">
+      <stop offset="0%" stop-color="#5c9eff" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#102a56" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="diagLines" width="28" height="28" patternUnits="userSpaceOnUse" patternTransform="rotate(-25)">
+      <line x1="0" y1="0" x2="0" y2="28" stroke="#ffffff" stroke-opacity="0.045" stroke-width="1"/>
+    </pattern>
+    <pattern id="dotGrid" width="22" height="22" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.2" fill="#ffffff" fill-opacity="0.14"/>
+    </pattern>
+    <clipPath id="cardClip">
+      <rect x="0" y="0" width="1280" height="340" rx="14" ry="14"/>
+    </clipPath>
+    <clipPath id="panelClip">
+      <rect x="820" y="48" width="404" height="244" rx="8" ry="8"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#cardClip)">
+    <!-- Base cobalt hero gradient matching .kali-hero -->
+    <rect x="0" y="0" width="1280" height="340" fill="url(#heroGrad)"/>
+    <rect x="0" y="0" width="1280" height="340" fill="url(#diagLines)"/>
+    <rect x="0" y="0" width="1280" height="340" fill="url(#topGlow)"/>
+    <!-- Subtle dot grid behind the right panel -->
+    <rect x="760" y="0" width="520" height="340" fill="url(#dotGrid)"/>
+    <!-- Bottom accent rule echoing kali blue-to-purple gradient -->
+    <rect x="0" y="335" width="1280" height="5" fill="url(#accentBar)"/>
+
+    <!-- Outlined rectangular brand box + shield terminal mark -->
+    <g transform="translate(56, 52)">
+      <rect x="0" y="0" width="114" height="36" rx="4" fill="rgba(11,14,20,0.22)" stroke="#ffffff" stroke-width="2.2"/>
+      <text x="57" y="24" text-anchor="middle" fill="#ffffff" font-family="Noto Sans, Segoe UI, system-ui, -apple-system, sans-serif" font-size="16" font-weight="700" letter-spacing="3.2">OSINT</text>
+
+      <!-- Footer shield + terminal chevron icon -->
+      <g transform="translate(130, 5)" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" opacity="0.92">
+        <path d="M12 2l8.5 3.8v6.2c0 5.3-3.6 9.6-8.5 11.1-4.9-1.5-8.5-5.8-8.5-11.1V5.8L12 2z"/>
+        <polyline points="8.3 10.6 11.1 12.9 8.3 15.2"/>
+        <line x1="12.6" y1="15.2" x2="16" y2="15.2"/>
+      </g>
+
+      <text x="166" y="24" fill="#d7e6ff" font-family="Ubuntu Mono, Cascadia Mono, Consolas, ui-monospace, monospace" font-size="13" letter-spacing="1.2">WORKBENCH · 127.0.0.1</text>
+    </g>
+
+    <!-- Main headline -->
+    <text x="56" y="148" fill="#ffffff" font-family="Noto Sans, Segoe UI, system-ui, -apple-system, sans-serif" font-size="48" font-weight="700" letter-spacing="-0.6">OSINT Workbench</text>
+
+    <!-- Subtitle -->
+    <text x="56" y="190" fill="#e6efff" font-family="Noto Sans, Segoe UI, system-ui, -apple-system, sans-serif" font-size="19" opacity="0.94">Cross-platform web GUI unifying 36 open-source OSINT tools,</text>
+    <text x="56" y="217" fill="#e6efff" font-family="Noto Sans, Segoe UI, system-ui, -apple-system, sans-serif" font-size="19" opacity="0.94">Geo-Photo Studio, Telegram module, Cases, Chains &amp; Monitors.</text>
+
+    <!-- Status / feature badges matching website palette tokens -->
+    <g transform="translate(56, 250)" font-family="Noto Sans, Segoe UI, system-ui, -apple-system, sans-serif" font-size="13" font-weight="700">
+      <rect x="0" y="0" width="166" height="32" rx="5" fill="#0d1016" stroke="rgba(255,255,255,0.28)" stroke-width="1"/>
+      <circle cx="16" cy="16" r="4" fill="#367bf0"/>
+      <text x="29" y="21" fill="#ffffff">36 Tools · 7 Cats</text>
+
+      <rect x="178" y="0" width="154" height="32" rx="5" fill="#26a269"/>
+      <text x="255" y="21" text-anchor="middle" fill="#ffffff">Python Stdlib</text>
+
+      <rect x="344" y="0" width="136" height="32" rx="5" fill="#fea44c"/>
+      <text x="412" y="21" text-anchor="middle" fill="#0b0e14">Zero Bundled</text>
+
+      <rect x="492" y="0" width="132" height="32" rx="5" fill="#0d1016" stroke="rgba(255,255,255,0.28)" stroke-width="1"/>
+      <circle cx="508" cy="16" r="4" fill="#26a269"/>
+      <text x="521" y="21" fill="#eeeeec">GPL-3.0</text>
+    </g>
+
+    <!-- Right-side dark flat workbench summary card echoing .kali-cat-card -->
+    <rect x="820" y="48" width="404" height="244" rx="8" fill="#16171d" stroke="rgba(255,255,255,0.2)" stroke-width="1.2"/>
+    <g clip-path="url(#panelClip)">
+      <!-- Card title bar -->
+      <rect x="820" y="48" width="404" height="34" fill="#0d1016"/>
+      <line x1="820" y1="82" x2="1224" y2="82" stroke="rgba(255,255,255,0.12)" stroke-width="1"/>
+      <circle cx="840" cy="65" r="4.5" fill="#dc3545"/>
+      <circle cx="856" cy="65" r="4.5" fill="#e5a50a"/>
+      <circle cx="872" cy="65" r="4.5" fill="#26a269"/>
+      <text x="892" y="69" fill="#a8b0bc" font-family="Ubuntu Mono, Cascadia Mono, Consolas, ui-monospace, monospace" font-size="12">osint-workbench · status</text>
+
+      <!-- Key/value rows -->
+      <g font-family="Ubuntu Mono, Cascadia Mono, Consolas, ui-monospace, monospace" font-size="13.5">
+        <text x="844" y="114" fill="#737b88">core</text>
+        <text x="942" y="114" fill="#6ad3a0">28 auto-install / built-in</text>
+
+        <text x="844" y="144" fill="#737b88">optional</text>
+        <text x="942" y="144" fill="#8bb8ff">3 media &amp; AI geo engines</text>
+
+        <text x="844" y="174" fill="#737b88">byok</text>
+        <text x="942" y="174" fill="#f5cd6a">5 ask-before-download</text>
+
+        <text x="844" y="204" fill="#737b88">frontend</text>
+        <text x="942" y="204" fill="#eeeeec">10 views · EN/RU · 0 CDNs</text>
+
+        <text x="844" y="234" fill="#737b88">defaults</text>
+        <text x="942" y="234" fill="#6ad3a0">private IPs blocked · CSRF</text>
+
+        <text x="844" y="264" fill="#737b88">storage</text>
+        <text x="942" y="264" fill="#a8b0bc">SQLite WAL + FTS5 · data/</text>
+      </g>
+
+      <!-- Card bottom gradient accent -->
+      <rect x="820" y="288" width="404" height="4" fill="url(#accentBar)"/>
+    </g>
+  </g>
+</svg>

@@ -1,0 +1,154 @@
+<p align="center">
+  <img src="assets/banner.svg" alt="OSINT Workbench banner" width="100%" />
+</p>
+
+<h1 align="center">OSINT Workbench</h1>
+
+<p align="center">
+  Cross-platform web GUI (Windows, Linux, macOS) that unifies <strong>36 open-source OSINT tools</strong> across 7 categories under one interface without copying or bundling upstream tool source code.
+</p>
+
+<p align="center">
+  <a href="LICENSE"><img alt="License: GPL-3.0" src="https://img.shields.io/badge/License-GPL--3.0-26a269?style=flat-square" /></a>
+  <img alt="Python 3.10+" src="https://img.shields.io/badge/Python-3.10%2B-367bf0?style=flat-square" />
+  <img alt="Tools: 36" src="https://img.shields.io/badge/Tools-36-1c4c9c?style=flat-square" />
+  <img alt="Zero External Runtime Dependencies" src="https://img.shields.io/badge/Backend-Pure%20Stdlib-fea44c?style=flat-square" />
+</p>
+
+---
+
+## Key Capabilities
+
+- **Zero bundled third-party code:** 28 core items (26 auto-installed upstream tools + 2 built-in stdlib tools), 3 optional heavy media/AI engines, and 5 BYOK ask-before-download tools install into isolated directories under `data/tools/`.
+- **Unified Search (`Find`):** Parallel multi-tool fan-out across 7 goals (`Usernames & Profiles`, `Email Footprint`, `Phone Numbers`, `Subdomains`, `URLs & Endpoints`, `Domain / IP Intel`, `Locate Image`) with normalization, deduplication, cross-tool consensus scoring, and CSV/TXT/JSON export.
+- **Geo-Photo & Video Studio (`Geo`):** EXIF/GPS analysis, offline reverse geocoding (`offline_geo.py`), NOAA solar/shadow estimation (`geophoto_solar.py`), offline RapidOCR (`geophoto_ocr.py`), perceptual image deduplication (`image_dedup.py`), optional GeoCLIP with MIT weights, optional manual Smart VLM layer (disabled by default; excludes CC BY-NC / CC BY-SA models), and `yt-dlp` → `FFmpeg` → `faster-whisper` video pipeline.
+- **Telegram OSINT (`Telegram`):** 4 separate BYOK/hosted API connectors (`ChatCrawler`, `Telemetry`, `tgden` MCP, and `TGStat` official API) with optional AI synthesis.
+- **Cases & Correlation Graph (`Cases`):** Persistent investigations backed by SQLite WAL + FTS5, typed entity relationship graphs (`correlation.py`), and PDF (embedded Cyrillic TTF), HTML, Markdown, JSON, and CSV report exports.
+- **Automation & Monitoring (`Chains`, `Monitor`):** 5 built-in workflow presets plus custom visual chains (`workflows.py`), pure-stdlib cron scheduler with diff monitoring and notifications (`scheduler.py`).
+- **Security Defaults:** Strict `127.0.0.1` loopback binding, Host/Origin validation, per-session CSRF token, mandatory first-launch Lawful Use acceptance, private/loopback/link-local/reserved IP blocking by default, optional target allowlist, DNS-pinned outbound HTTP checks, and redacted BYOK key vault (`data/api_keys.json`, Windows DPAPI / POSIX `0600`).
+- **Zero-Build UI:** 10 SPA views (`Find`, `Geo`, `Telegram`, `Cases`, `Chains`, `Monitor`, `Tools`, `Downloads`, `History`, `Settings`), Basic/Advanced output modes, Dark/Light themes, EN/RU runtime localization, `Ctrl+K` quick switcher, and zero external CDN dependencies.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    UI["Web SPA (web/, 20 files)<br/>Native ES Modules · EN/RU · Zero CDNs"]
+    SRV["HTTP + SSE Server<br/>app/server.py (127.0.0.1, CSRF)"]
+    ROUTES["Route Dispatchers<br/>core · cases · media"]
+    SEC["Security & Vault<br/>security.py · secrets_store.py"]
+    ENG["Core Engines<br/>aggregator · runner · installer<br/>workflows · scheduler · cases · reporting"]
+    MEDIA["Geo, Video & ML<br/>geophoto* · offline_geo · model_runtime<br/>video_osint · image_dedup · telegram_osint"]
+    DB["State & Tool Cache (data/)<br/>SQLite WAL + FTS5 · JSON · isolated tools/"]
+
+    UI <-->|"REST + SSE"| SRV
+    SRV --> SEC
+    SRV --> ROUTES
+    ROUTES --> ENG
+    ROUTES --> MEDIA
+    ENG --> DB
+    MEDIA --> DB
+```
+
+| Layer | Location | Details |
+| --- | --- | --- |
+| Entrypoint & Launchers | `run.py`, `start.bat`, `start.sh` | Python 3.10+ launcher supporting `--port`, `--no-browser`, and `--no-auto-install`. |
+| Backend | `app/` (31 modules + `__init__.py`) | Pure Python standard library HTTP/SSE server, modular route dispatchers (`server_routes_core.py`, `server_routes_cases.py`, `server_routes_media.py`), tool catalog (`registry.py`, `command_builders.py`), installer & isolated venv manager (`installer.py`), runner (`runner.py`), security/SSRF policy (`security.py`), secrets vault (`secrets_store.py`), SQLite WAL + FTS5 store (`storage.py`), correlation/reporting (`correlation.py`, `cases.py`, `reporting.py`, `pdf_ttf.py`), automation (`aggregator.py`, `workflows.py`, `scheduler.py`, `probability.py`), Telegram module (`telegram_osint.py`), and Geo/Video/ML pipeline (`geolocate.py`, `geophoto.py`, `geophoto_ocr.py`, `geophoto_solar.py`, `geophoto_vlm.py`, `offline_geo.py`, `model_runtime.py`, `video_osint.py`, `image_dedup.py`, `builtin_recon.py`). |
+| Frontend | `web/` (20 files) | Zero-build ES module SPA with kali.org-inspired flat CSS (`styles.css`), icons (`icons.js`), safe DOM/URL helpers (`ui_helpers.js`, `app_helpers.js`), CLI output parser (`basic_parser.js`), map renderer (`geo_map.js`), EN/RU runtime localization (`i18n.js`), and per-view modules. |
+| Runtime Data | `data/` (gitignored) | SQLite DB (`osint.db`), configs, uploads, outputs, caches, and isolated upstream tool installations (`data/tools/`). |
+
+## Tool Catalog (36 Open-Source Tools)
+
+All external tools keep their own upstream licenses and are downloaded at runtime from official sources. **BYOK API tools are never downloaded automatically** and always require explicit confirmation.
+
+- **Core (auto-install or built-in):** 28 (includes 2 built-in Python stdlib tools)
+- **Optional (non-BYOK, heavy media/AI):** 3 (`GeoCLIP`, `FFmpeg`, `faster-whisper`)
+- **BYOK (ask-before-download):** 5 (`Uncover`, `Chaos Client`, `Mosint v4`, `Shodan CLI`, `GreyNoise CLI`)
+
+| Category | Tool | License | Source | Install Tier & Notes |
+| --- | --- | --- | --- | --- |
+| Username & Social (5) | Sherlock | MIT | PyPI (`sherlock-project`) | Core · Keyless |
+| Username & Social | Maigret | MIT | PyPI (`maigret`) | Core · Keyless |
+| Username & Social | Enola | MIT | GitHub / Go (`theyahya/enola`) | Core · Keyless |
+| Username & Social | Socialscan | MPL-2.0 | PyPI (`socialscan`) | Core · Keyless, username + email |
+| Username & Social | Instaloader | MIT | PyPI (`instaloader`) | Core · Keyless public profiles |
+| Email & Phone (4) | Holehe | GPL-3.0 | PyPI (`holehe`) | Core · Keyless |
+| Email & Phone | h8mail | BSD-3-Clause | PyPI (`h8mail`) | Core · Keyless basic + optional HIBP key |
+| Email & Phone | PhoneInfoga | GPL-3.0 | GitHub Releases (`sundowndev/phoneinfoga`) | Core · Keyless parsing + optional Numverify |
+| Email & Phone | Ignorant | GPL-3.0 | PyPI (`ignorant`) | Core · Keyless |
+| Domain, DNS & Web (8) | Subfinder | MIT | GitHub Releases (`projectdiscovery/subfinder`) | Core · Passive keyless + optional keys |
+| Domain, DNS & Web | Assetfinder | MIT | Go (`tomnomnom/assetfinder`) | Core · Keyless |
+| Domain, DNS & Web | dnsx | MIT | GitHub Releases (`projectdiscovery/dnsx`) | Core · Keyless |
+| Domain, DNS & Web | httpx | MIT | GitHub Releases (`projectdiscovery/httpx`) | Core · Keyless |
+| Domain, DNS & Web | Katana | MIT | GitHub Releases (`projectdiscovery/katana`) | Core · Keyless |
+| Domain, DNS & Web | GAU (GetAllUrls) | MIT | GitHub Releases (`lc/gau`) | Core · Keyless archives |
+| Domain, DNS & Web | Photon | GPL-3.0 | GitHub (`s0md3v/Photon`) | Core · Keyless |
+| Domain, DNS & Web | theHarvester | GPL-2.0 | GitHub (`laramies/theHarvester`) | Core · Keyless defaults + optional keys |
+| IP, Network & SSL (5) | RDAP / DNS / TLS Inspector | MIT (built-in) | Python standard library | Core · Built-in, keyless |
+| IP, Network & SSL | tlsx | MIT | GitHub Releases (`projectdiscovery/tlsx`) | Core · Keyless |
+| IP, Network & SSL | cdncheck | MIT | GitHub Releases (`projectdiscovery/cdncheck`) | Core · Keyless |
+| IP, Network & SSL | ASNmap | MIT | GitHub Releases (`projectdiscovery/asnmap`) | Core · Keyless + optional key |
+| IP, Network & SSL | OWASP Amass | Apache-2.0 | GitHub Releases (`owasp-amass/amass`) | Core · Passive keyless + optional keys |
+| Files & Image Geo (8) | Image Locator | MIT (built-in) | Built-in EXIF + offline map links | Core · Built-in, on-device EXIF parsing |
+| Files & Image Geo | GeoCLIP (AI Geo) | MIT | PyPI (`geoclip`) | Optional · CPU/GPU AI geo (downloads MIT weights) |
+| Files & Image Geo | ExifTool | Artistic / GPL | exiftool.org / SourceForge | Core · 100% offline |
+| Files & Image Geo | Gitleaks | MIT | GitHub Releases (`gitleaks/gitleaks`) | Core · 100% offline |
+| Files & Image Geo | yt-dlp | Unlicense | PyPI (`yt-dlp`) | Core · Public media metadata/download |
+| Files & Image Geo | FFmpeg | GPL-3.0 / LGPL-2.1 | GitHub Releases (`FFmpeg-Builds/FFmpeg-Builds`) | Optional · Offline keyframes/audio |
+| Files & Image Geo | faster-whisper | MIT | PyPI (`faster-whisper`) | Optional · On-device STT after weight download |
+| Files & Image Geo | ImageHash | BSD-2-Clause | PyPI (`ImageHash`) | Core · Perceptual image dedup |
+| Automation Suite (1) | SpiderFoot | MIT | GitHub (`smicallef/spiderfoot`) | Core · Keyless defaults + optional keys |
+| BYOK API Tools (5) | Uncover | MIT | GitHub Releases (`projectdiscovery/uncover`) | Ask-before-download · Shodan/Censys/FOFA/ZoomEye/Netlas/CriminalIP |
+| BYOK API Tools | Chaos Client | MIT | GitHub Releases (`projectdiscovery/chaos-client`) | Ask-before-download · `PDCP_API_KEY` |
+| BYOK API Tools | Mosint v4 | MIT | GitHub Releases (`alpkeskin/mosint`) | Ask-before-download · Basic keyless + optional enrichment keys |
+| BYOK API Tools | Shodan CLI | MIT | PyPI (`shodan`) | Ask-before-download · `SHODAN_API_KEY` |
+| BYOK API Tools | GreyNoise CLI | MIT | PyPI (`greynoise`) | Ask-before-download · `GREYNOISE_API_KEY` |
+
+### Telegram Connectors (Separate API Integrations)
+
+| Provider | License | Key / Endpoint |
+| --- | --- | --- |
+| ChatCrawler | Proprietary (BYOK) | `CHATCRAWLER_API_KEY` + configured official endpoint |
+| Telemetry | Proprietary (BYOK) | `TELEMETRY_API_KEY` + configured official endpoint |
+| tgden | MIT client (`JustJuice55/tgden-api`) · Hosted MCP | Optional `TGDEN_API_KEY` (`https://tgden.com/api/mcp`) |
+| TGStat | Proprietary (BYOK · Official API) | `TGSTAT_API_KEY` (`https://api.tgstat.ru`) |
+
+### Model License Exclusions
+
+Geo-Photo Studio enforces explicit exclusions in `app/geophoto_vlm.py` and blocks non-commercial or share-alike dataset pulls such as **StreetCLIP** (CC BY-NC 4.0) and the **osv5m dataset** (CC BY-SA 4.0). Only MIT-licensed baseline weights are permitted for GeoCLIP pairing.
+
+## Run
+
+Requires **Python 3.10+**.
+
+**Windows:** double-click `start.bat`, or run:
+
+```powershell
+python run.py
+```
+
+**Linux / macOS:**
+
+```sh
+chmod +x start.sh
+./start.sh
+```
+
+**CLI Flags:**
+- `--port 8787` — Preferred loopback bind port (always `127.0.0.1`).
+- `--no-browser` — Do not auto-open a browser tab.
+- `--no-auto-install` — Skip background installation of missing core tools on startup.
+
+## Disclaimer & Limitation of Liability
+
+This software is provided **"AS IS"**, without warranty of any kind, express or implied, including but not limited to the warranties of merchantability, fitness for a particular purpose, and non-infringement. In no event shall the authors, maintainers, or contributors be held liable for any claim, damages, or other liability arising from the use of, inability to use, or reliance on this software or any third-party tool it downloads.
+
+**Authorized and legal use only:**
+- Use this project exclusively for lawful, authorized OSINT research, defensive security assessments, journalism, verification, or education on targets and data you own or have explicit permission to assess.
+- Do not use this project for stalking, doxxing, harassment, unauthorized access, credential abuse, service disruption, or violating applicable laws, privacy regulations, or third-party Terms of Service.
+- This app connects to external services (GitHub, PyPI, Go module proxy, SourceForge, target hosts, and optional BYOK APIs) to install tools and run queries using your network and API keys. **You bear full and sole legal responsibility for your actions, the targets you query, and any reports or data you collect.**
+
+## License
+
+This project is licensed under the **GNU General Public License v3.0 (GPL-3.0)** — see the official [LICENSE](LICENSE) file for full terms.
+
+Third-party OSINT tools, binaries, libraries, and model weights downloaded at runtime are **not** bundled in this repository and remain subject to their respective upstream licenses and terms.
