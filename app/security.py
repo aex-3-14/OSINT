@@ -713,13 +713,15 @@ class SecurityPolicyStore:
             self._save()
         return self.get()
 
-    def ensure_lawful_use(self) -> None:
+    def is_lawful_use_accepted(self) -> bool:
         with self._lock:
             lu = self._data["lawful_use"]
-            ok = bool(lu.get("accepted") and lu.get("version") == LAWFUL_USE_VERSION)
-        if not ok:
+            return bool(lu.get("accepted") and lu.get("version") == LAWFUL_USE_VERSION)
+
+    def ensure_lawful_use(self) -> None:
+        if not self.is_lawful_use_accepted():
             raise SecurityPolicyError(
-                "Please review and accept the Lawful Use statement before running tools.",
+                "Please review and accept the Lawful Use statement before downloading or running tools.",
                 code="lawful_use_required",
                 status=428,
                 details={"lawful_use_required": True, "version": LAWFUL_USE_VERSION},

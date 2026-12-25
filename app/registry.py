@@ -7,6 +7,7 @@ automatically at runtime from its official upstream release, repository, Go modu
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import sys
 from typing import Any
 
 from .command_builders import (
@@ -48,8 +49,59 @@ __all__ = [
     "build_command",
     "get_tool",
     "normalize_instagram_username",
+    "pinned_version_label",
+    "resolve_tool_pin",
     "split_phone_e164",
 ]
+
+
+def resolve_tool_pin(install_spec: dict[str, Any], py_version: tuple[int, int] | None = None) -> dict[str, str]:
+    """Resolve the pinned version/tag/ref/commit for a tool, honoring optional Python-version pins."""
+    py_ver = py_version if py_version is not None else (sys.version_info.major, sys.version_info.minor)
+    resolved = {
+        "version": str(install_spec.get("pinned_version") or "").strip(),
+        "tag": str(install_spec.get("pinned_tag") or "").strip(),
+        "ref": str(install_spec.get("pinned_ref") or "").strip(),
+        "commit": str(install_spec.get("pinned_commit") or "").strip().lower(),
+        "branch": str(install_spec.get("pinned_branch") or "").strip(),
+    }
+    py_pins = install_spec.get("python_pins")
+    if isinstance(py_pins, list) and py_pins:
+        ordered = sorted(
+            (p for p in py_pins if isinstance(p, dict) and isinstance(p.get("min_python"), (list, tuple)) and len(p["min_python"]) >= 2),
+            key=lambda p: (int(p["min_python"][0]), int(p["min_python"][1])),
+            reverse=True,
+        )
+        chosen: dict[str, Any] | None = None
+        for entry in ordered:
+            mp = (int(entry["min_python"][0]), int(entry["min_python"][1]))
+            if py_ver >= mp:
+                chosen = entry
+                break
+        if chosen is None and ordered:
+            chosen = ordered[-1]
+        if chosen is not None:
+            for key in ("version", "tag", "ref", "commit", "branch"):
+                if key in chosen:
+                    val = str(chosen.get(key) or "").strip()
+                    resolved[key] = val.lower() if key == "commit" else val
+    return resolved
+
+
+def pinned_version_label(install_spec: dict[str, Any], py_version: tuple[int, int] | None = None) -> str:
+    """Return a concise human-readable pin label for API/UI display."""
+    pin = resolve_tool_pin(install_spec, py_version=py_version)
+    if pin["tag"]:
+        return pin["tag"]
+    if pin["ref"]:
+        return pin["ref"]
+    if pin["version"]:
+        return pin["version"]
+    if pin["commit"]:
+        return pin["commit"][:7]
+    if pin["branch"]:
+        return pin["branch"]
+    return ""
 
 
 CATEGORIES: list[dict[str, str]] = [
@@ -112,6 +164,7 @@ class ToolSpec:
             "homepage_url": self.homepage_url,
             "install_type": self.install_type,
             "install_source": self.install_spec.get("source_label", self.repo_url),
+            "pinned_version": pinned_version_label(self.install_spec),
             "keyless_status": self.keyless_status,
             "keyless_note": self.keyless_note,
             "core": self.core,
@@ -151,7 +204,13 @@ TOOLS: list[ToolSpec] = [
         repo_url="https://github.com/sherlock-project/sherlock",
         homepage_url="https://github.com/sherlock-project/sherlock",
         install_type="pypi_venv",
-        install_spec={"package": "sherlock-project", "exe_name": "sherlock", "module": "sherlock_project", "source_label": "PyPI: sherlock-project"},
+        install_spec={
+            "package": "sherlock-project",
+            "pinned_version": "0.16.2",
+            "exe_name": "sherlock",
+            "module": "sherlock_project",
+            "source_label": "PyPI: sherlock-project",
+        },
         keyless_status="full",
         keyless_note="No API keys required.",
         goals=["usernames"],
@@ -173,7 +232,13 @@ TOOLS: list[ToolSpec] = [
         repo_url="https://github.com/soxoj/maigret",
         homepage_url="https://github.com/soxoj/maigret",
         install_type="pypi_venv",
-        install_spec={"package": "maigret", "exe_name": "maigret", "module": "maigret", "source_label": "PyPI: maigret"},
+        install_spec={
+            "package": "maigret",
+            "pinned_version": "0.6.7",
+            "exe_name": "maigret",
+            "module": "maigret",
+            "source_label": "PyPI: maigret",
+        },
         keyless_status="full",
         keyless_note="No API keys required.",
         goals=["usernames"],
@@ -197,9 +262,10 @@ TOOLS: list[ToolSpec] = [
         install_type="github_release_zip",
         install_spec={
             "repo": "TheYahya/enola",
+            "pinned_tag": "v1.0.0",
             "exe_name": "enola.exe",
             "asset_patterns": [r"windows[_-]amd64\.(zip|tar\.gz)$", r"windows.*amd64\.(zip|tar\.gz)$"],
-            "go_package": "github.com/theyahya/enola/cmd/enola@latest",
+            "go_package": "github.com/theyahya/enola/cmd/enola@v1.0.0",
             "source_label": "GitHub / Go: theyahya/enola",
         },
         keyless_status="full",
@@ -220,7 +286,13 @@ TOOLS: list[ToolSpec] = [
         repo_url="https://github.com/iojw/socialscan",
         homepage_url="https://github.com/iojw/socialscan",
         install_type="pypi_venv",
-        install_spec={"package": "socialscan", "exe_name": "socialscan", "module": "socialscan", "source_label": "PyPI: socialscan"},
+        install_spec={
+            "package": "socialscan",
+            "pinned_version": "2.0.1",
+            "exe_name": "socialscan",
+            "module": "socialscan",
+            "source_label": "PyPI: socialscan",
+        },
         keyless_status="full",
         keyless_note="No API keys required.",
         goals=["usernames", "emails"],
@@ -240,7 +312,13 @@ TOOLS: list[ToolSpec] = [
         repo_url="https://github.com/instaloader/instaloader",
         homepage_url="https://instaloader.github.io/",
         install_type="pypi_venv",
-        install_spec={"package": "instaloader", "exe_name": "instaloader", "module": "instaloader", "source_label": "PyPI: instaloader"},
+        install_spec={
+            "package": "instaloader",
+            "pinned_version": "4.16.1",
+            "exe_name": "instaloader",
+            "module": "instaloader",
+            "source_label": "PyPI: instaloader",
+        },
         keyless_status="full",
         keyless_note="Public profiles work keyless; Instagram may rate-limit anonymous requests.",
         goals=["usernames"],
@@ -274,7 +352,13 @@ TOOLS: list[ToolSpec] = [
         repo_url="https://github.com/megadose/holehe",
         homepage_url="https://github.com/megadose/holehe",
         install_type="pypi_venv",
-        install_spec={"package": "holehe", "exe_name": "holehe", "module": "holehe", "source_label": "PyPI: holehe"},
+        install_spec={
+            "package": "holehe",
+            "pinned_version": "1.60.3",
+            "exe_name": "holehe",
+            "module": "holehe",
+            "source_label": "PyPI: holehe",
+        },
         keyless_status="full",
         keyless_note="No API keys required.",
         goals=["emails"],
@@ -294,7 +378,13 @@ TOOLS: list[ToolSpec] = [
         repo_url="https://github.com/khast3x/h8mail",
         homepage_url="https://github.com/khast3x/h8mail",
         install_type="pypi_venv",
-        install_spec={"package": "h8mail", "exe_name": "h8mail", "module": "h8mail", "source_label": "PyPI: h8mail"},
+        install_spec={
+            "package": "h8mail",
+            "pinned_version": "2.5.6",
+            "exe_name": "h8mail",
+            "module": "h8mail",
+            "source_label": "PyPI: h8mail",
+        },
         keyless_status="optional_keys",
         keyless_note="Basic keyless lookup works out of the box; optional HIBP key expands coverage.",
         byok_keys=["HIBP_API_KEY"],
@@ -316,9 +406,10 @@ TOOLS: list[ToolSpec] = [
         install_type="github_release_zip",
         install_spec={
             "repo": "sundowndev/phoneinfoga",
+            "pinned_tag": "v2.11.0",
             "exe_name": "phoneinfoga.exe",
             "asset_patterns": [r"windows.*x86_64\.(zip|tar\.gz)$", r"windows.*amd64\.(zip|tar\.gz)$", r"windows.*\.(zip|tar\.gz)$"],
-            "go_package": "github.com/sundowndev/phoneinfoga/v2/cmd/phoneinfoga@latest",
+            "go_package": "github.com/sundowndev/phoneinfoga/v2/cmd/phoneinfoga@v2.11.0",
             "source_label": "GitHub Releases: sundowndev/phoneinfoga",
         },
         keyless_status="optional_keys",
@@ -339,7 +430,13 @@ TOOLS: list[ToolSpec] = [
         repo_url="https://github.com/megadose/ignorant",
         homepage_url="https://github.com/megadose/ignorant",
         install_type="pypi_venv",
-        install_spec={"package": "ignorant", "exe_name": "ignorant", "module": "ignorant", "source_label": "PyPI: ignorant"},
+        install_spec={
+            "package": "ignorant",
+            "pinned_version": "1.2",
+            "exe_name": "ignorant",
+            "module": "ignorant",
+            "source_label": "PyPI: ignorant",
+        },
         keyless_status="full",
         keyless_note="No API keys required (subject to upstream rate limits).",
         goals=["phones"],
@@ -363,9 +460,10 @@ TOOLS: list[ToolSpec] = [
         install_type="github_release_zip",
         install_spec={
             "repo": "projectdiscovery/subfinder",
+            "pinned_tag": "v2.17.0",
             "exe_name": "subfinder.exe",
             "asset_patterns": [r"windows_amd64\.zip$", r"windows.*amd64\.zip$"],
-            "go_package": "github.com/projectdiscovery/subfinder/v2/cmd/subfinder@latest",
+            "go_package": "github.com/projectdiscovery/subfinder/v2/cmd/subfinder@v2.17.0",
             "source_label": "GitHub Releases: projectdiscovery/subfinder",
         },
         keyless_status="optional_keys",
@@ -390,7 +488,12 @@ TOOLS: list[ToolSpec] = [
         repo_url="https://github.com/tomnomnom/assetfinder",
         homepage_url="https://github.com/tomnomnom/assetfinder",
         install_type="go_install",
-        install_spec={"exe_name": "assetfinder.exe", "go_package": "github.com/tomnomnom/assetfinder@latest", "source_label": "Go module: tomnomnom/assetfinder"},
+        install_spec={
+            "exe_name": "assetfinder.exe",
+            "go_package": "github.com/tomnomnom/assetfinder@v0.1.1",
+            "pinned_version": "v0.1.1",
+            "source_label": "Go module: tomnomnom/assetfinder",
+        },
         keyless_status="full",
         keyless_note="No API keys required.",
         goals=["subdomains"],
@@ -412,9 +515,10 @@ TOOLS: list[ToolSpec] = [
         install_type="github_release_zip",
         install_spec={
             "repo": "projectdiscovery/dnsx",
+            "pinned_tag": "v1.3.1",
             "exe_name": "dnsx.exe",
             "asset_patterns": [r"windows_amd64\.zip$", r"windows.*amd64\.zip$"],
-            "go_package": "github.com/projectdiscovery/dnsx/cmd/dnsx@latest",
+            "go_package": "github.com/projectdiscovery/dnsx/cmd/dnsx@v1.3.1",
             "source_label": "GitHub Releases: projectdiscovery/dnsx",
         },
         keyless_status="full",
@@ -443,9 +547,10 @@ TOOLS: list[ToolSpec] = [
         install_type="github_release_zip",
         install_spec={
             "repo": "projectdiscovery/httpx",
+            "pinned_tag": "v1.13.1",
             "exe_name": "httpx.exe",
             "asset_patterns": [r"windows_amd64\.zip$", r"windows.*amd64\.zip$"],
-            "go_package": "github.com/projectdiscovery/httpx/cmd/httpx@latest",
+            "go_package": "github.com/projectdiscovery/httpx/cmd/httpx@v1.13.1",
             "source_label": "GitHub Releases: projectdiscovery/httpx",
         },
         keyless_status="full",
@@ -473,9 +578,10 @@ TOOLS: list[ToolSpec] = [
         install_type="github_release_zip",
         install_spec={
             "repo": "projectdiscovery/katana",
+            "pinned_tag": "v1.9.0",
             "exe_name": "katana.exe",
             "asset_patterns": [r"windows_amd64\.zip$", r"windows.*amd64\.zip$"],
-            "go_package": "github.com/projectdiscovery/katana/cmd/katana@latest",
+            "go_package": "github.com/projectdiscovery/katana/cmd/katana@v1.9.0",
             "source_label": "GitHub Releases: projectdiscovery/katana",
         },
         keyless_status="full",
@@ -500,9 +606,10 @@ TOOLS: list[ToolSpec] = [
         install_type="github_release_zip",
         install_spec={
             "repo": "lc/gau",
+            "pinned_tag": "v2.2.4",
             "exe_name": "gau.exe",
             "asset_patterns": [r"windows_amd64\.zip$", r"windows.*amd64\.zip$"],
-            "go_package": "github.com/lc/gau/v2/cmd/gau@latest",
+            "go_package": "github.com/lc/gau/v2/cmd/gau@v2.2.4",
             "source_label": "GitHub Releases: lc/gau",
         },
         keyless_status="full",
@@ -527,6 +634,7 @@ TOOLS: list[ToolSpec] = [
         install_type="git_venv",
         install_spec={
             "repo_url": "https://github.com/s0md3v/Photon.git",
+            "pinned_commit": "eab9933d2fe320088da53a16b5153eba381e2f4d",
             "entry_script": "photon.py",
             "requirements_file": "requirements.txt",
             "pip_install_mode": "requirements",
@@ -552,7 +660,20 @@ TOOLS: list[ToolSpec] = [
         repo_url="https://github.com/laramies/theHarvester",
         homepage_url="https://github.com/laramies/theHarvester",
         install_type="git_venv",
-        install_spec={"repo_url": "https://github.com/laramies/theHarvester.git", "exe_name": "theHarvester", "module": "theHarvester", "pip_install_mode": "editable_or_dot", "source_label": "GitHub: laramies/theHarvester"},
+        install_spec={
+            "repo_url": "https://github.com/laramies/theHarvester.git",
+            "pinned_ref": "4.11.1",
+            "pinned_commit": "fd832dee7936458a4f6e2029bf37ba6797228676",
+            "python_pins": [
+                {"min_python": (3, 12), "ref": "4.11.1", "commit": "fd832dee7936458a4f6e2029bf37ba6797228676"},
+                {"min_python": (3, 11), "ref": "4.8.0", "commit": "703a94754ec04b99a8ee4787ea2a492974e1cb9c"},
+                {"min_python": (3, 10), "ref": "4.6.0", "commit": "d36e326f7738c821900332af3f058c60e69149a3"},
+            ],
+            "exe_name": "theHarvester",
+            "module": "theHarvester",
+            "pip_install_mode": "editable_or_dot",
+            "source_label": "GitHub: laramies/theHarvester",
+        },
         keyless_status="optional_keys",
         keyless_note="Default sources (crtsh, duckduckgo, hackertarget, rapiddns) are keyless.",
         byok_keys=["SHODAN_API_KEY", "CENSYS_API_ID", "CENSYS_API_SECRET", "HUNTER_API_KEY", "OTX_API_KEY"],
@@ -613,9 +734,10 @@ TOOLS: list[ToolSpec] = [
         install_type="github_release_zip",
         install_spec={
             "repo": "projectdiscovery/tlsx",
+            "pinned_tag": "v1.5.0",
             "exe_name": "tlsx.exe",
             "asset_patterns": [r"windows_amd64\.zip$", r"windows.*amd64\.zip$"],
-            "go_package": "github.com/projectdiscovery/tlsx/cmd/tlsx@latest",
+            "go_package": "github.com/projectdiscovery/tlsx/cmd/tlsx@v1.5.0",
             "source_label": "GitHub Releases: projectdiscovery/tlsx",
         },
         keyless_status="full",
@@ -642,9 +764,10 @@ TOOLS: list[ToolSpec] = [
         install_type="github_release_zip",
         install_spec={
             "repo": "projectdiscovery/cdncheck",
+            "pinned_tag": "v1.4.0",
             "exe_name": "cdncheck.exe",
             "asset_patterns": [r"windows_amd64\.zip$", r"windows.*amd64\.zip$"],
-            "go_package": "github.com/projectdiscovery/cdncheck/cmd/cdncheck@latest",
+            "go_package": "github.com/projectdiscovery/cdncheck/cmd/cdncheck@v1.4.0",
             "source_label": "GitHub Releases: projectdiscovery/cdncheck",
         },
         keyless_status="full",
@@ -668,9 +791,10 @@ TOOLS: list[ToolSpec] = [
         install_type="github_release_zip",
         install_spec={
             "repo": "projectdiscovery/asnmap",
+            "pinned_tag": "v1.2.0",
             "exe_name": "asnmap.exe",
             "asset_patterns": [r"windows_amd64\.zip$", r"windows.*amd64\.zip$"],
-            "go_package": "github.com/projectdiscovery/asnmap/cmd/asnmap@latest",
+            "go_package": "github.com/projectdiscovery/asnmap/cmd/asnmap@v1.2.0",
             "source_label": "GitHub Releases: projectdiscovery/asnmap",
         },
         keyless_status="optional_keys",
@@ -712,9 +836,10 @@ TOOLS: list[ToolSpec] = [
         install_type="github_release_zip",
         install_spec={
             "repo": "owasp-amass/amass",
+            "pinned_tag": "v5.1.3",
             "exe_name": "amass.exe",
             "asset_patterns": [r"windows_amd64\.(zip|tar\.gz)$", r"windows.*amd64\.(zip|tar\.gz)$", r"windows.*\.(zip|tar\.gz)$"],
-            "go_package": "github.com/owasp-amass/amass/v5/cmd/amass@latest",
+            "go_package": "github.com/owasp-amass/amass/v5/cmd/amass@v5.1.3",
             "source_label": "GitHub Releases: owasp-amass/amass",
         },
         keyless_status="optional_keys",
@@ -762,7 +887,18 @@ TOOLS: list[ToolSpec] = [
         repo_url="https://github.com/VicenteVivan/geo-clip",
         homepage_url="https://github.com/VicenteVivan/geo-clip",
         install_type="pypi_venv",
-        install_spec={"package": "geoclip", "exe_name": "python", "module": "geoclip", "install_timeout": 900, "source_label": "PyPI: geoclip (PyTorch)"},
+        install_spec={
+            "package": "geoclip",
+            "pinned_version": "1.3.0",
+            "python_pins": [
+                {"min_python": (3, 11), "version": "1.3.0"},
+                {"min_python": (3, 10), "version": "1.2.3"},
+            ],
+            "exe_name": "python",
+            "module": "geoclip",
+            "install_timeout": 900,
+            "source_label": "PyPI: geoclip (PyTorch)",
+        },
         keyless_status="full",
         keyless_note="Runs 100% locally on CPU after downloading MIT weights. No API keys and no OSM backend requests.",
         core=False,
@@ -782,7 +918,11 @@ TOOLS: list[ToolSpec] = [
         repo_url="https://github.com/exiftool/exiftool",
         homepage_url="https://exiftool.org/",
         install_type="exiftool_zip",
-        install_spec={"exe_name": "exiftool.exe", "source_label": "exiftool.org / SourceForge ZIP"},
+        install_spec={
+            "exe_name": "exiftool.exe",
+            "pinned_version": "13.71",
+            "source_label": "exiftool.org / SourceForge ZIP",
+        },
         keyless_status="full",
         keyless_note="100% offline local analysis.",
         fields=[
@@ -805,9 +945,10 @@ TOOLS: list[ToolSpec] = [
         install_type="github_release_zip",
         install_spec={
             "repo": "gitleaks/gitleaks",
+            "pinned_tag": "v8.30.1",
             "exe_name": "gitleaks.exe",
             "asset_patterns": [r"windows_x64\.zip$", r"windows.*x64\.(zip|tar\.gz)$", r"windows.*amd64\.(zip|tar\.gz)$"],
-            "go_package": "github.com/gitleaks/gitleaks/v8@latest",
+            "go_package": "github.com/gitleaks/gitleaks/v8@v8.30.1",
             "source_label": "GitHub Releases: gitleaks/gitleaks",
         },
         keyless_status="full",
@@ -827,7 +968,17 @@ TOOLS: list[ToolSpec] = [
         repo_url="https://github.com/yt-dlp/yt-dlp",
         homepage_url="https://github.com/yt-dlp/yt-dlp",
         install_type="pypi_venv",
-        install_spec={"package": "yt-dlp", "exe_name": "yt-dlp", "module": "yt_dlp", "source_label": "PyPI: yt-dlp"},
+        install_spec={
+            "package": "yt-dlp",
+            "pinned_version": "2026.12.12",
+            "python_pins": [
+                {"min_python": (3, 11), "version": "2026.12.12"},
+                {"min_python": (3, 10), "version": "2026.10.21"},
+            ],
+            "exe_name": "yt-dlp",
+            "module": "yt_dlp",
+            "source_label": "PyPI: yt-dlp",
+        },
         keyless_status="full",
         keyless_note="No API keys required for public links.",
         fields=[
@@ -860,18 +1011,19 @@ TOOLS: list[ToolSpec] = [
         install_type="github_release_zip",
         install_spec={
             "repo": "FFmpeg-Builds/FFmpeg-Builds",
+            "pinned_branch": "n8.1",
             "exe_name": "ffmpeg.exe",
             "also_copy_exes": ["ffprobe.exe"],
-            "asset_patterns_windows": [r"win64-gpl\.zip$", r"win64-gpl-[0-9.]+\.zip$"],
-            "asset_patterns_linux": [r"linux64-gpl\.tar\.xz$", r"linux64-gpl-[0-9.]+\.tar\.xz$"],
+            "asset_patterns_windows": [r"n8\.1-latest-win64-gpl-8\.1\.zip$", r"win64-gpl-[0-9.]+\.zip$", r"win64-gpl\.zip$"],
+            "asset_patterns_linux": [r"n8\.1-latest-linux64-gpl-8\.1\.tar\.xz$", r"linux64-gpl-[0-9.]+\.tar\.xz$", r"linux64-gpl\.tar\.xz$"],
             "fallback_recent_releases": True,
             "extract_only_exes": True,
             "max_extracted_bytes": 1024 * 1024 * 1024,
             "direct_fallback_urls": {
-                "windows_amd64": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip",
-                "windows_arm64": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-winarm64-gpl.zip",
-                "linux_amd64": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz",
-                "linux_arm64": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linuxarm64-gpl.tar.xz",
+                "windows_amd64": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-win64-gpl-8.1.zip",
+                "windows_arm64": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-winarm64-gpl-8.1.zip",
+                "linux_amd64": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-linux64-gpl-8.1.tar.xz",
+                "linux_arm64": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-linuxarm64-gpl-8.1.tar.xz",
             },
             "prefer_system_fallback": True,
             "source_label": "GitHub Releases: FFmpeg-Builds/FFmpeg-Builds",
@@ -906,7 +1058,14 @@ TOOLS: list[ToolSpec] = [
         repo_url="https://github.com/SYSTRAN/faster-whisper",
         homepage_url="https://github.com/SYSTRAN/faster-whisper",
         install_type="pypi_venv",
-        install_spec={"package": "faster-whisper", "exe_name": "python", "module": "faster_whisper", "install_timeout": 900, "source_label": "PyPI: faster-whisper"},
+        install_spec={
+            "package": "faster-whisper",
+            "pinned_version": "1.2.1",
+            "exe_name": "python",
+            "module": "faster_whisper",
+            "install_timeout": 900,
+            "source_label": "PyPI: faster-whisper",
+        },
         keyless_status="full",
         keyless_note="100% local transcription after downloading Whisper model weights on first run.",
         core=False,
@@ -947,7 +1106,13 @@ TOOLS: list[ToolSpec] = [
         repo_url="https://github.com/JohannesBuchner/imagehash",
         homepage_url="https://github.com/JohannesBuchner/imagehash",
         install_type="pypi_venv",
-        install_spec={"package": "ImageHash", "exe_name": "python", "module": "imagehash", "source_label": "PyPI: ImageHash"},
+        install_spec={
+            "package": "ImageHash",
+            "pinned_version": "5.0.3",
+            "exe_name": "python",
+            "module": "imagehash",
+            "source_label": "PyPI: ImageHash",
+        },
         keyless_status="full",
         keyless_note="100% offline local image comparison.",
         fields=[
@@ -967,7 +1132,15 @@ TOOLS: list[ToolSpec] = [
         repo_url="https://github.com/smicallef/spiderfoot",
         homepage_url="https://github.com/smicallef/spiderfoot",
         install_type="git_venv",
-        install_spec={"repo_url": "https://github.com/smicallef/spiderfoot.git", "entry_script": "sf.py", "requirements_file": "requirements.txt", "pip_install_mode": "requirements", "prefer_older_python": True, "source_label": "GitHub: smicallef/spiderfoot"},
+        install_spec={
+            "repo_url": "https://github.com/smicallef/spiderfoot.git",
+            "pinned_commit": "0f815a203afebf05c98b605dba5cf0475a0ee5fd",
+            "entry_script": "sf.py",
+            "requirements_file": "requirements.txt",
+            "pip_install_mode": "requirements",
+            "prefer_older_python": True,
+            "source_label": "GitHub: smicallef/spiderfoot",
+        },
         keyless_status="optional_keys",
         keyless_note="Many modules work keyless; optional BYOK API keys expand coverage.",
         byok_keys=["SHODAN_API_KEY", "CENSYS_API_ID", "CENSYS_API_SECRET", "HUNTER_API_KEY", "HIBP_API_KEY", "GREYNOISE_API_KEY", "OTX_API_KEY"],
@@ -1005,9 +1178,10 @@ TOOLS: list[ToolSpec] = [
         install_type="github_release_zip",
         install_spec={
             "repo": "projectdiscovery/uncover",
+            "pinned_tag": "v1.2.1",
             "exe_name": "uncover.exe",
             "asset_patterns": [r"windows[_-]amd64\.zip$", r"windows.*amd64\.zip$"],
-            "go_package": "github.com/projectdiscovery/uncover/cmd/uncover@latest",
+            "go_package": "github.com/projectdiscovery/uncover/cmd/uncover@v1.2.1",
             "source_label": "GitHub Releases: projectdiscovery/uncover",
         },
         keyless_status="byok",
@@ -1049,9 +1223,10 @@ TOOLS: list[ToolSpec] = [
         install_type="github_release_zip",
         install_spec={
             "repo": "projectdiscovery/chaos-client",
+            "pinned_tag": "v0.5.2",
             "exe_name": "chaos.exe",
             "asset_patterns": [r"windows[_-]amd64\.zip$", r"windows.*amd64\.zip$"],
-            "go_package": "github.com/projectdiscovery/chaos-client/cmd/chaos@latest",
+            "go_package": "github.com/projectdiscovery/chaos-client/cmd/chaos@v0.5.2",
             "source_label": "GitHub Releases: projectdiscovery/chaos-client",
         },
         keyless_status="byok",
@@ -1083,9 +1258,10 @@ TOOLS: list[ToolSpec] = [
         install_type="github_release_zip",
         install_spec={
             "repo": "alpkeskin/mosint",
+            "pinned_tag": "v4.0.3",
             "exe_name": "mosint.exe",
             "asset_patterns": [r"windows[_-]amd64\.(zip|tar\.gz)$", r"windows.*amd64\.(zip|tar\.gz)$"],
-            "go_package": "github.com/alpkeskin/mosint/v4/cmd/mosint@latest",
+            "go_package": "github.com/alpkeskin/mosint/v4/cmd/mosint@v4.0.3",
             "source_label": "GitHub Releases: alpkeskin/mosint",
         },
         keyless_status="byok",
@@ -1112,7 +1288,13 @@ TOOLS: list[ToolSpec] = [
         repo_url="https://github.com/achillean/shodan-python",
         homepage_url="https://developer.shodan.io/",
         install_type="pypi_venv",
-        install_spec={"package": "shodan", "exe_name": "shodan", "module": "shodan", "source_label": "PyPI: shodan"},
+        install_spec={
+            "package": "shodan",
+            "pinned_version": "1.31.0",
+            "exe_name": "shodan",
+            "module": "shodan",
+            "source_label": "PyPI: shodan",
+        },
         keyless_status="byok",
         keyless_note="BYOK: requires SHODAN_API_KEY (free account works for IP lookups).",
         core=False,
@@ -1150,7 +1332,13 @@ TOOLS: list[ToolSpec] = [
         repo_url="https://github.com/GreyNoise-Intelligence/pygreynoise",
         homepage_url="https://www.greynoise.io/",
         install_type="pypi_venv",
-        install_spec={"package": "greynoise", "exe_name": "greynoise", "module": "greynoise", "source_label": "PyPI: greynoise"},
+        install_spec={
+            "package": "greynoise",
+            "pinned_version": "3.2.2",
+            "exe_name": "greynoise",
+            "module": "greynoise",
+            "source_label": "PyPI: greynoise",
+        },
         keyless_status="byok",
         keyless_note="BYOK: requires free GREYNOISE_API_KEY from viz.greynoise.io.",
         core=False,

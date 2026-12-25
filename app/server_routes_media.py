@@ -255,21 +255,29 @@ def dispatch_media_post(
         return True
 
     if path == "/api/geophoto/rapidocr/install":
+        handler._read_json()
+        ctx.security.ensure_lawful_use()
         st = ctx.geophoto.start_rapidocr_install()
         handler._send_json({"install": st}, status=HTTPStatus.ACCEPTED)
         return True
 
     if path == "/api/geophoto/osv5m/install":
+        handler._read_json()
+        ctx.security.ensure_lawful_use()
         st = ctx.geophoto.start_osv5m_install()
         handler._send_json({"install": st}, status=HTTPStatus.ACCEPTED)
         return True
 
     if path == "/api/geophoto/geonames/install":
+        handler._read_json()
+        ctx.security.ensure_lawful_use()
         st = ctx.geophoto.start_geonames_install()
         handler._send_json({"install": st}, status=HTTPStatus.ACCEPTED)
         return True
 
     if path == "/api/geophoto/runtime/install-cuda":
+        handler._read_json()
+        ctx.security.ensure_lawful_use()
         st = ctx.geophoto.start_cuda_torch_install()
         handler._send_json({"install": st}, status=HTTPStatus.ACCEPTED)
         return True

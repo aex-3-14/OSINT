@@ -19,7 +19,7 @@
 
 ## Key Capabilities
 
-- **Zero bundled third-party code:** 28 core items (26 auto-installed upstream tools + 2 built-in stdlib tools), 3 optional heavy media/AI engines, and 5 BYOK ask-before-download tools install into isolated directories under `data/tools/`.
+- **Zero bundled third-party code:** 28 core items (26 upstream tools auto-installed only after accepting the Lawful Use prompt + 2 built-in stdlib tools), 3 optional heavy media/AI engines, and 5 BYOK ask-before-download tools install into isolated directories under `data/tools/` using pinned upstream releases/commits.
 - **Unified Search (`Find`):** Parallel multi-tool fan-out across 7 goals (`Usernames & Profiles`, `Email Footprint`, `Phone Numbers`, `Subdomains`, `URLs & Endpoints`, `Domain / IP Intel`, `Locate Image`) with normalization, deduplication, cross-tool consensus scoring, and CSV/TXT/JSON export.
 - **Geo-Photo & Video Studio (`Geo`):** EXIF/GPS analysis, offline reverse geocoding (`offline_geo.py`), NOAA solar/shadow estimation (`geophoto_solar.py`), offline RapidOCR (`geophoto_ocr.py`), perceptual image deduplication (`image_dedup.py`), optional GeoCLIP with MIT weights, optional manual Smart VLM layer (disabled by default; excludes CC BY-NC / CC BY-SA models), and `yt-dlp` → `FFmpeg` → `faster-whisper` video pipeline.
 - **Telegram OSINT (`Telegram`):** 4 separate BYOK/hosted API connectors (`ChatCrawler`, `Telemetry`, `tgden` MCP, and `TGStat` official API) with optional AI synthesis.
@@ -58,7 +58,7 @@ flowchart LR
 
 ## Tool Catalog (36 Open-Source Tools)
 
-All external tools keep their own upstream licenses and are downloaded at runtime from official sources. **BYOK API tools are never downloaded automatically** and always require explicit confirmation.
+All external tools keep their own upstream licenses and are downloaded at runtime from official sources using pinned releases, package versions, or commits (with Python 3.10+ compatible pins for `theHarvester`, `yt-dlp`, and `GeoCLIP`). **No tools are downloaded on first launch until you accept the Lawful Use screen**, and **BYOK API tools are never downloaded automatically** without explicit confirmation.
 
 - **Core (auto-install or built-in):** 28 (includes 2 built-in Python stdlib tools)
 - **Optional (non-BYOK, heavy media/AI):** 3 (`GeoCLIP`, `FFmpeg`, `faster-whisper`)

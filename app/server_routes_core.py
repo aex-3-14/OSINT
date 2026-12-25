@@ -233,6 +233,7 @@ def _handle_tool_action(handler: OSINTRequestHandler, ctx: AppContext, tool_id: 
         return
     if action in ("install", "update"):
         body = handler._read_json()
+        ctx.security.ensure_lawful_use()
         # Enforce explicit user consent before downloading any BYOK tool.
         if tool.ask_before_download and not body.get("confirm_byok"):
             handler._send_error_json(
@@ -273,12 +274,16 @@ def dispatch_core_post(
     _parsed: urllib.parse.ParseResult,
 ) -> bool:
     if path == "/api/install/missing":
+        handler._read_json()
+        ctx.security.ensure_lawful_use()
         with ctx.guard_start():
             queued = ctx.installer.queue_missing_core()
         handler._send_json({"queued": queued})
         return True
 
     if path == "/api/install/optional":
+        handler._read_json()
+        ctx.security.ensure_lawful_use()
         with ctx.guard_start():
             queued = ctx.installer.queue_missing_optional()
         handler._send_json({"queued": queued})
@@ -315,8 +320,11 @@ def dispatch_core_post(
 
     if path == "/api/security/accept":
         body = handler._read_json()
-        updated = ctx.security.accept_lawful_use(accepted=bool(body.get("accepted", True)))
+        accepted = bool(body.get("accepted", True))
+        updated = ctx.security.accept_lawful_use(accepted=accepted)
         ctx.scheduler._broadcast({"type": "security_updated", "security": updated})
+        if accepted:
+            ctx.maybe_auto_install_core()
         handler._send_json(updated)
         return True
 

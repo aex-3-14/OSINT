@@ -123,7 +123,7 @@ class SettingsStore:
 
 
 class AppContext:
-    def __init__(self, data_dir: Path, port: int) -> None:
+    def __init__(self, data_dir: Path, port: int, *, auto_install_allowed: bool = False) -> None:
         self.data_dir = data_dir
         self.uploads_dir = data_dir / "uploads"
         self.uploads_dir.mkdir(parents=True, exist_ok=True)
@@ -133,6 +133,8 @@ class AppContext:
         self._op_lock = threading.Lock()
         self._active_starts = 0
         self._reset_in_progress = False
+        self._auto_install_allowed = bool(auto_install_allowed)
+        self._auto_install_triggered = False
         self.settings = SettingsStore(data_dir / "settings.json")
         self.security = SecurityPolicyStore(data_dir / "security.json")
         self.keys = KeyStore(data_dir / "api_keys.json")
@@ -336,6 +338,25 @@ class AppContext:
             self.cases.ingest_findings(cid, findings[:500], "workflow", wr["id"])
         self.scheduler._broadcast({"type": "case_updated", "case_id": cid})
 
+    def maybe_auto_install_core(self) -> list[str]:
+        """Queue missing core tools once after Lawful Use is accepted, when auto-install is enabled."""
+        if not self._auto_install_allowed:
+            return []
+        if not self.settings.get().get("auto_install_on_startup", True):
+            return []
+        if not self.security.is_lawful_use_accepted():
+            return []
+        with self._op_lock:
+            if self._reset_in_progress or self._auto_install_triggered:
+                return []
+            self._auto_install_triggered = True
+            self._active_starts += 1
+        try:
+            return self.installer.queue_missing_core()
+        finally:
+            with self._op_lock:
+                self._active_starts -= 1
+
     @contextmanager
     def guard_start(self):
         """Serialize job/install start endpoints against concurrent clear_data()/factory_reset()."""
@@ -422,6 +443,8 @@ class AppContext:
                 summary["keys_cleared"] = self.keys.clear_all()
                 summary["settings"] = self.settings.reset()
                 summary["security"] = self.security.reset()
+                with self._op_lock:
+                    self._auto_install_triggered = False
                 self.geophoto.vlm.reset()
                 self.model_runtime.reset_config()
                 self.telegram.config.reset()
@@ -809,7 +832,12 @@ def make_handler(ctx: AppContext) -> type[OSINTRequestHandler]:
     return BoundHandler
 
 
-def create_server(data_dir: Path, port: int = 8787) -> tuple[QuietThreadingHTTPServer, AppContext]:
+def create_server(
+    data_dir: Path,
+    port: int = 8787,
+    *,
+    auto_install_allowed: bool = False,
+) -> tuple[QuietThreadingHTTPServer, AppContext]:
     chosen_port = port
     server: QuietThreadingHTTPServer | None = None
     for cand in (port, 8788, 8789, 8790, 0):
@@ -822,6 +850,6 @@ def create_server(data_dir: Path, port: int = 8787) -> tuple[QuietThreadingHTTPS
         raise RuntimeError(f"Unable to bind local server on port {chosen_port}.")
     server.daemon_threads = True
     chosen_port = server.server_address[1]
-    ctx = AppContext(data_dir, chosen_port)
+    ctx = AppContext(data_dir, chosen_port, auto_install_allowed=auto_install_allowed)
     server.RequestHandlerClass = make_handler(ctx)
     return server, ctx

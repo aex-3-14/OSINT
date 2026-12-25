@@ -1,7 +1,7 @@
 """OSINT entrypoint.
 
 Starts the web GUI on 127.0.0.1, opens the browser when a desktop session
-is available, and automatically installs core open-source tools on startup when enabled.
+is available, and automatically installs pinned core open-source tools after Lawful Use acceptance when enabled.
 BYOK tools are never auto-downloaded without explicit user confirmation.
 """
 
@@ -33,7 +33,7 @@ def main() -> int:
     root = Path(__file__).resolve().parent
     data_dir = root / "data"
     try:
-        server, ctx = create_server(data_dir, port=args.port)
+        server, ctx = create_server(data_dir, port=args.port, auto_install_allowed=not args.no_auto_install)
     except Exception as exc:
         print(f"Error: Failed to start OSINT server: {exc}", file=sys.stderr)
         return 1
@@ -59,9 +59,12 @@ def main() -> int:
                 pass
 
     if not args.no_auto_install and ctx.settings.get().get("auto_install_on_startup", True):
-        queued = ctx.installer.queue_missing_core()
-        if queued:
-            print(f"Auto-installing {len(queued)} core tools in background: {', '.join(queued)}")
+        if ctx.security.is_lawful_use_accepted():
+            queued = ctx.maybe_auto_install_core()
+            if queued:
+                print(f"Auto-installing {len(queued)} core tools in background: {', '.join(queued)}")
+        else:
+            print("Waiting for Lawful Use acceptance before auto-installing core tools.")
 
     if not args.no_browser and can_open_browser():
         def _open() -> None:

@@ -55,7 +55,7 @@ from .platform_utils import (
     venv_bin,
     write_private_json,
 )
-from .registry import TOOLS, ToolSpec, get_tool
+from .registry import TOOLS, ToolSpec, get_tool, pinned_version_label, resolve_tool_pin
 from .secrets_store import KEY_SPEC_MAP
 from .security import (
     _PinnedHTTPSConnection,
@@ -80,6 +80,9 @@ _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 _CHECKSUM_ASSET_NAMES = ("checksums.txt", "sha256sums.txt", "sha256sums", "checksums.sha256", "sha256.txt")
 _CHECKSUM_SKIP_SUFFIXES = (".sig", ".asc", ".pem")
 _CONTENT_RANGE_PROBE_RE = re.compile(r"^bytes\s+0-0/(\d+)$", re.I)
+_PIN_VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+\-]{0,127}$")
+_GIT_COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
+_GIT_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/\-]{0,127}$")
 _MACHO_MAGICS = (
     b"\xcf\xfa\xed\xfe",
     b"\xfe\xed\xfa\xcf",
@@ -100,6 +103,51 @@ _WRONG_ARCH_RES = {
 
 def _now_iso() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def _validate_pin_version(ver: str) -> str:
+    s = str(ver or "").strip()
+    if not s or not _PIN_VERSION_RE.match(s) or ".." in s:
+        raise RuntimeError(f"Invalid pinned package version: {ver!r}")
+    return s
+
+
+def _validate_git_ref(ref: str) -> str:
+    s = str(ref or "").strip()
+    if not s or not _GIT_REF_RE.match(s) or ".." in s or "@{" in s or s.endswith(".lock") or s.endswith("/"):
+        raise RuntimeError(f"Invalid pinned Git ref: {ref!r}")
+    return s
+
+
+def _validate_git_commit(commit: str) -> str:
+    s = str(commit or "").strip().lower()
+    if not _GIT_COMMIT_RE.match(s):
+        raise RuntimeError(f"Invalid pinned Git commit SHA: {commit!r}")
+    return s
+
+
+def _python_minor_version(py_exe: str | Path) -> tuple[int, int]:
+    """Return (major, minor) for a Python interpreter without spawning when matching sys.executable."""
+    try:
+        if Path(py_exe).resolve() == Path(sys.executable).resolve():
+            return (sys.version_info.major, sys.version_info.minor)
+    except OSError:
+        pass
+    try:
+        proc = subprocess.run(
+            [str(py_exe), "-c", "import sys; print(f'{sys.version_info[0]}.{sys.version_info[1]}')"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            **run_hidden_kwargs(),
+        )
+        if proc.returncode == 0:
+            parts = proc.stdout.strip().split(".")
+            if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
+                return (int(parts[0]), int(parts[1]))
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return (sys.version_info.major, sys.version_info.minor)
 
 
 def _friendly_net_error(exc: Exception, url: str = "") -> str:
@@ -1320,17 +1368,21 @@ class ToolManager:
             pass
         return (proc.returncode if proc.returncode is not None else -1), last_line_box["value"]
 
-    def _get_github_release(self, repo: str) -> dict[str, Any]:
+    def _get_github_release(self, repo: str, tag: str | None = None) -> dict[str, Any]:
+        cache_key = f"{repo}@{tag}" if tag else repo
         with self._lock:
-            cached = self._release_cache.get(repo)
+            cached = self._release_cache.get(cache_key)
             if cached and time.time() - cached[0] < 600:
                 return cached[1]
-        url = f"https://api.github.com/repos/{repo}/releases/latest"
+        if tag:
+            url = f"https://api.github.com/repos/{repo}/releases/tags/{urllib.parse.quote(tag, safe='')}"
+        else:
+            url = f"https://api.github.com/repos/{repo}/releases/latest"
         raw = _http_get_bytes(url, headers=self._github_headers())
         data = load_json_from_bytes(raw)
         if isinstance(data.get("assets"), list) and len(data["assets"]) > 0:
             with self._lock:
-                self._release_cache[repo] = (time.time(), data)
+                self._release_cache[cache_key] = (time.time(), data)
         return data
 
     def _get_github_release_recent(self, repo: str) -> list[dict[str, Any]]:
@@ -1348,9 +1400,14 @@ class ToolManager:
             if isinstance(r, dict) and not r.get("draft") and isinstance(r.get("assets"), list) and r["assets"]
         ]
 
-    def _get_github_release_via_html(self, repo: str) -> dict[str, Any]:
+    def _get_github_release_via_html(self, repo: str, tag: str | None = None) -> dict[str, Any]:
         """Fallback using github.com HTML redirect + expanded_assets (zero API quota)."""
-        final_url = _resolve_redirect_url(f"https://github.com/{repo}/releases/latest", timeout=20)
+        target_url = (
+            f"https://github.com/{repo}/releases/tag/{urllib.parse.quote(tag, safe='')}"
+            if tag
+            else f"https://github.com/{repo}/releases/latest"
+        )
+        final_url = _resolve_redirect_url(target_url, timeout=20)
         parsed_final = urllib.parse.urlparse(final_url)
         if (parsed_final.scheme or "").lower() != "https" or (parsed_final.hostname or "").lower() != "github.com":
             raise RuntimeError(f"Unexpected release redirect host for {repo}.")
@@ -1430,6 +1487,8 @@ class ToolManager:
     def _install_github_release_zip(self, tool: ToolSpec) -> dict[str, Any]:
         spec = tool.install_spec
         repo = spec["repo"]
+        pin = resolve_tool_pin(spec)
+        pinned_tag = _validate_git_ref(pin["tag"]) if pin["tag"] else None
         exe_name = exe_filename(spec["exe_name"])
         install_dir = self.tools_dir / tool.id
         bin_dir = install_dir / "bin"
@@ -1445,24 +1504,27 @@ class ToolManager:
             ]
             if arm_patterns:
                 patterns = arm_patterns + patterns
-        self._append_log(tool.id, f"Checking latest release for {repo}...")
+        if pinned_tag:
+            self._append_log(tool.id, f"Fetching pinned release {pinned_tag} for {repo}...")
+        else:
+            self._append_log(tool.id, f"Checking latest release for {repo}...")
         try:
             used_html = False
             try:
-                release = self._get_github_release(repo)
+                release = self._get_github_release(repo, tag=pinned_tag) if pinned_tag else self._get_github_release(repo)
             except urllib.error.HTTPError as api_exc:
                 if api_exc.code in (403, 429):
                     self._append_log(tool.id, "GitHub API rate-limited; switching to direct release page fallback...")
-                    release = self._get_github_release_via_html(repo)
+                    release = self._get_github_release_via_html(repo, tag=pinned_tag) if pinned_tag else self._get_github_release_via_html(repo)
                     used_html = True
                 else:
                     raise
 
-            tag = str(release.get("tag_name") or "latest")
+            tag = str(release.get("tag_name") or pinned_tag or "latest")
             assets = release.get("assets", [])
             chosen = self._select_release_asset(assets, patterns)
-            if not chosen and (not assets or spec.get("fallback_recent_releases")):
-                if not used_html:
+            if not chosen and (not assets or (not pinned_tag and spec.get("fallback_recent_releases"))):
+                if not used_html and not pinned_tag:
                     try:
                         for recent in self._get_github_release_recent(repo):
                             cand = self._select_release_asset(recent.get("assets", []), patterns)
@@ -1476,7 +1538,7 @@ class ToolManager:
                         logger.debug("GitHub recent releases lookup failed for %s: %s", repo, exc)
                 if not chosen and not used_html:
                     try:
-                        html_rel = self._get_github_release_via_html(repo)
+                        html_rel = self._get_github_release_via_html(repo, tag=pinned_tag) if pinned_tag else self._get_github_release_via_html(repo)
                         cand = self._select_release_asset(html_rel.get("assets", []), patterns)
                         if cand:
                             tag = str(html_rel.get("tag_name") or tag)
@@ -1629,9 +1691,10 @@ class ToolManager:
                 dest_exe = bin_dir / exe_name
                 if rc == 0 and dest_exe.exists():
                     chmod_executable(dest_exe)
+                    go_ver = pinned_tag or (go_pkg.rsplit("@", 1)[1] if "@" in go_pkg else "go-latest")
                     return {
-                        "version": "go-latest",
-                        "latest_version": "go-latest",
+                        "version": go_ver,
+                        "latest_version": go_ver,
                         "executable": str(dest_exe),
                         "python": "",
                         "src_dir": "",
@@ -1639,6 +1702,11 @@ class ToolManager:
             raise primary_exc
 
     def _install_exiftool_zip(self, tool: ToolSpec) -> dict[str, Any]:
+        spec = tool.install_spec
+        pin = resolve_tool_pin(spec)
+        pinned_ver = pin["version"]
+        if pinned_ver and not re.match(r"^\d+\.\d+$", pinned_ver):
+            raise RuntimeError(f"Invalid pinned ExifTool version: {pinned_ver}")
         install_dir = self.tools_dir / tool.id
         remove_tree_robust(install_dir)
         install_dir.mkdir(parents=True, exist_ok=True)
@@ -1664,9 +1732,13 @@ class ToolManager:
                 }
             if not shutil.which("perl"):
                 raise RuntimeError("Perl (or system package `libimage-exiftool-perl`) is required to run ExifTool on Linux/macOS.")
-            ver = _http_get_bytes("https://exiftool.org/ver.txt", timeout=15).decode("utf-8", errors="replace").strip()
-            if not re.match(r"^\d+\.\d+$", ver):
-                raise RuntimeError("Could not determine latest ExifTool version.")
+            if pinned_ver:
+                ver = pinned_ver
+                self._append_log(tool.id, f"Installing pinned ExifTool {ver}...")
+            else:
+                ver = _http_get_bytes("https://exiftool.org/ver.txt", timeout=15).decode("utf-8", errors="replace").strip()
+                if not re.match(r"^\d+\.\d+$", ver):
+                    raise RuntimeError("Could not determine latest ExifTool version.")
             candidates = [
                 f"https://sourceforge.net/projects/exiftool/files/Image-ExifTool-{ver}.tar.gz/download",
                 f"https://exiftool.org/Image-ExifTool-{ver}.tar.gz",
@@ -1707,32 +1779,36 @@ class ToolManager:
             }
 
         # Windows standalone ZIP
-        self._append_log(tool.id, "Checking latest ExifTool Windows package at exiftool.org...")
         version = ""
         is_64 = "64" in platform.machine() or platform.architecture()[0] == "64bit"
         arch = "64" if is_64 else "32"
         candidates = []
 
-        try:
-            html = _http_get_bytes("https://exiftool.org/", timeout=20).decode("utf-8", errors="replace")
-            sf_matches = re.findall(
-                rf'href=["\'](https://sourceforge\.net/projects/exiftool/files/exiftool-(\d+\.\d+)_{arch}\.zip/download)["\']',
-                html,
-                re.IGNORECASE,
-            )
-            if sf_matches:
-                candidates.append(sf_matches[0][0])
-                version = sf_matches[0][1]
-        except Exception as exc:
-            self._append_log(tool.id, f"exiftool.org index check failed ({exc}); trying ver.txt...")
-
-        if not version:
+        if pinned_ver:
+            version = pinned_ver
+            self._append_log(tool.id, f"Installing pinned ExifTool {version} (Windows {arch}-bit)...")
+        else:
+            self._append_log(tool.id, "Checking latest ExifTool Windows package at exiftool.org...")
             try:
-                ver_txt = _http_get_bytes("https://exiftool.org/ver.txt", timeout=15).decode("utf-8", errors="replace").strip()
-                if re.match(r"^\d+\.\d+$", ver_txt):
-                    version = ver_txt
+                html = _http_get_bytes("https://exiftool.org/", timeout=20).decode("utf-8", errors="replace")
+                sf_matches = re.findall(
+                    rf'href=["\'](https://sourceforge\.net/projects/exiftool/files/exiftool-(\d+\.\d+)_{arch}\.zip/download)["\']',
+                    html,
+                    re.IGNORECASE,
+                )
+                if sf_matches:
+                    candidates.append(sf_matches[0][0])
+                    version = sf_matches[0][1]
             except Exception as exc:
-                self._append_log(tool.id, f"ver.txt lookup failed ({exc}).")
+                self._append_log(tool.id, f"exiftool.org index check failed ({exc}); trying ver.txt...")
+
+            if not version:
+                try:
+                    ver_txt = _http_get_bytes("https://exiftool.org/ver.txt", timeout=15).decode("utf-8", errors="replace").strip()
+                    if re.match(r"^\d+\.\d+$", ver_txt):
+                        version = ver_txt
+                except Exception as exc:
+                    self._append_log(tool.id, f"ver.txt lookup failed ({exc}).")
 
         if version:
             sf_url = f"https://sourceforge.net/projects/exiftool/files/exiftool-{version}_{arch}.zip/download"
@@ -1793,24 +1869,24 @@ class ToolManager:
             "checksum_source": "archive_crc",
         }
 
-    def _create_venv(self, tool_id: str, venv_dir: Path, prefer_older: bool = False) -> Path:
-        py_base = find_best_python(prefer_older=prefer_older)
+    def _create_venv(self, tool_id: str, venv_dir: Path, prefer_older: bool = False, *, py_base: str | None = None) -> Path:
+        py_exec = py_base or find_best_python(prefer_older=prefer_older)
         uv_exe = shutil.which("uv")
         rc = 1
         last_line = ""
         if uv_exe:
-            self._append_log(tool_id, f"Creating isolated Python venv using uv + {py_base}...")
+            self._append_log(tool_id, f"Creating isolated Python venv using uv + {py_exec}...")
             rc, last_line = self._run_cmd(
                 tool_id,
-                [uv_exe, "venv", "--seed", "--python", py_base, str(venv_dir)],
+                [uv_exe, "venv", "--seed", "--python", py_exec, str(venv_dir)],
                 timeout=120,
                 env_extra={"UV_CACHE_DIR": str(self.uv_cache_dir)},
             )
             if rc != 0:
                 remove_tree_robust(venv_dir)
         if rc != 0:
-            self._append_log(tool_id, f"Creating isolated Python venv using {py_base}...")
-            rc, last_line = self._run_cmd(tool_id, [py_base, "-m", "venv", str(venv_dir)], timeout=150)
+            self._append_log(tool_id, f"Creating isolated Python venv using {py_exec}...")
+            rc, last_line = self._run_cmd(tool_id, [py_exec, "-m", "venv", str(venv_dir)], timeout=150)
         if rc != 0:
             raise RuntimeError(f"Failed to create virtual environment ({last_line or f'exit {rc}'}). On Debian/Ubuntu install python3-venv.")
         venv_py = venv_bin(venv_dir, "python")
@@ -1831,30 +1907,40 @@ class ToolManager:
         remove_tree_robust(install_dir)
         install_dir.mkdir(parents=True, exist_ok=True)
 
-        venv_py = self._create_venv(tool.id, venv_dir)
+        py_base = find_best_python(prefer_older=bool(spec.get("prefer_older_python")))
+        py_ver = _python_minor_version(py_base)
+        pin = resolve_tool_pin(spec, py_version=py_ver)
+        pinned_ver = _validate_pin_version(pin["version"]) if pin["version"] else ""
+        pkg_spec = f"{package}=={pinned_ver}" if pinned_ver else package
+
+        venv_py = self._create_venv(tool.id, venv_dir, py_base=py_base)
         uv_exe = shutil.which("uv")
         rc = 1
         last_line = ""
         if uv_exe:
-            self._append_log(tool.id, f"Installing {package} via uv pip (timeout {install_timeout}s)...")
+            self._append_log(tool.id, f"Installing {pkg_spec} via uv pip (timeout {install_timeout}s)...")
+            uv_cmd = [uv_exe, "pip", "install", "--python", str(venv_py)]
+            if not pinned_ver:
+                uv_cmd.append("--upgrade")
+            uv_cmd.append(pkg_spec)
             rc, last_line = self._run_cmd(
                 tool.id,
-                [uv_exe, "pip", "install", "--python", str(venv_py), "--upgrade", package],
+                uv_cmd,
                 timeout=install_timeout,
                 env_extra={"UV_CACHE_DIR": str(self.uv_cache_dir)},
             )
         if rc != 0:
-            self._append_log(tool.id, f"Installing {package} from PyPI (timeout {install_timeout}s)...")
-            rc, last_line = self._run_cmd(
-                tool.id,
-                [str(venv_py), "-m", "pip", "install", "--no-input", "--prefer-binary", "--default-timeout=120", "--upgrade", package],
-                timeout=install_timeout,
-            )
+            self._append_log(tool.id, f"Installing {pkg_spec} from PyPI (timeout {install_timeout}s)...")
+            pip_cmd = [str(venv_py), "-m", "pip", "install", "--no-input", "--prefer-binary", "--default-timeout=120"]
+            if not pinned_ver:
+                pip_cmd.append("--upgrade")
+            pip_cmd.append(pkg_spec)
+            rc, last_line = self._run_cmd(tool.id, pip_cmd, timeout=install_timeout)
         if rc != 0:
-            raise RuntimeError(f"pip install {package} failed (exit {rc}): {last_line}")
+            raise RuntimeError(f"pip install {pkg_spec} failed (exit {rc}): {last_line}")
 
         exe_path = venv_bin(venv_dir, exe_name)
-        version = self._probe_pip_version(venv_py, package)
+        version = self._probe_pip_version(venv_py, package) or pinned_ver
         return {
             "version": version or "installed",
             "latest_version": version or "installed",
@@ -1894,16 +1980,33 @@ class ToolManager:
         remove_tree_robust(install_dir)
         install_dir.mkdir(parents=True, exist_ok=True)
 
-        clone_cmd = [git_exe]
-        if IS_WINDOWS:
-            clone_cmd.extend(["-c", "core.longpaths=true"])
-        clone_cmd.extend(["clone", "--depth", "1", "--single-branch", spec["repo_url"], str(src_dir)])
+        py_base = find_best_python(prefer_older=bool(spec.get("prefer_older_python")))
+        py_ver = _python_minor_version(py_base)
+        pin = resolve_tool_pin(spec, py_version=py_ver)
+        pinned_ref = _validate_git_ref(pin["ref"]) if pin["ref"] else ""
+        pinned_commit = _validate_git_commit(pin["commit"]) if pin["commit"] else ""
+        git_prefix = [git_exe, "-c", "core.longpaths=true"] if IS_WINDOWS else [git_exe]
 
         last_err = ""
         rc = 1
         for attempt in range(2):
-            self._append_log(tool.id, f"Cloning {spec['repo_url']} (--depth 1)...")
-            rc, last_err = self._run_cmd(tool.id, clone_cmd, timeout=240)
+            if pinned_ref:
+                self._append_log(tool.id, f"Cloning {spec['repo_url']} at pinned ref {pinned_ref} (--depth 1)...")
+                clone_cmd = [*git_prefix, "clone", "--depth", "1", "--branch", pinned_ref, "--single-branch", "--", spec["repo_url"], str(src_dir)]
+                rc, last_err = self._run_cmd(tool.id, clone_cmd, timeout=240)
+            elif pinned_commit:
+                self._append_log(tool.id, f"Fetching {spec['repo_url']} at pinned commit {pinned_commit[:12]} (--depth 1)...")
+                rc, last_err = self._run_cmd(tool.id, [git_exe, "init", str(src_dir)], timeout=60)
+                if rc == 0:
+                    rc, last_err = self._run_cmd(tool.id, [git_exe, "-C", str(src_dir), "remote", "add", "origin", spec["repo_url"]], timeout=60)
+                if rc == 0:
+                    rc, last_err = self._run_cmd(tool.id, [*git_prefix, "-C", str(src_dir), "fetch", "--depth", "1", "origin", pinned_commit], timeout=240)
+                if rc == 0:
+                    rc, last_err = self._run_cmd(tool.id, [*git_prefix, "-C", str(src_dir), "checkout", "--detach", "FETCH_HEAD"], timeout=120)
+            else:
+                self._append_log(tool.id, f"Cloning {spec['repo_url']} (--depth 1)...")
+                clone_cmd = [*git_prefix, "clone", "--depth", "1", "--single-branch", "--", spec["repo_url"], str(src_dir)]
+                rc, last_err = self._run_cmd(tool.id, clone_cmd, timeout=240)
             if rc == 0:
                 break
             if attempt == 0:
@@ -1913,21 +2016,30 @@ class ToolManager:
         if rc != 0:
             raise RuntimeError(f"git clone failed (exit {rc}): {last_err or 'check network / proxy / Git SSL settings'}")
 
-        commit = "latest"
+        full_commit = ""
         try:
             cproc = subprocess.run(
-                [git_exe, "-C", str(src_dir), "rev-parse", "--short", "HEAD"],
+                [git_exe, "-C", str(src_dir), "rev-parse", "HEAD"],
                 capture_output=True,
                 text=True,
                 timeout=10,
                 **run_hidden_kwargs(),
             )
             if cproc.returncode == 0 and cproc.stdout.strip():
-                commit = cproc.stdout.strip()
+                full_commit = cproc.stdout.strip().lower()
         except (OSError, subprocess.SubprocessError) as exc:
             logger.debug("git rev-parse failed for %s: %s", tool.id, exc)
 
-        venv_py = self._create_venv(tool.id, venv_dir, prefer_older=bool(spec.get("prefer_older_python")))
+        if pinned_commit:
+            if full_commit != pinned_commit:
+                raise RuntimeError(
+                    f"Pinned commit mismatch for {tool.name}: got {full_commit[:12] or 'unknown'}, expected {pinned_commit[:12]}."
+                )
+            self._append_log(tool.id, f"Verified pinned commit {pinned_commit[:12]}.")
+
+        version_label = pinned_ref or (full_commit[:7] if full_commit else "latest")
+
+        venv_py = self._create_venv(tool.id, venv_dir, prefer_older=bool(spec.get("prefer_older_python")), py_base=py_base)
         mode = spec.get("pip_install_mode")
         exe_path = Path("")
         if mode == "requirements":
@@ -1983,11 +2095,12 @@ class ToolManager:
                 exe_path = venv_bin(venv_dir, exe_name)
 
         return {
-            "version": commit,
-            "latest_version": commit,
+            "version": version_label,
+            "latest_version": version_label,
             "executable": str(exe_path) if exe_path.exists() else "",
             "python": str(venv_py),
             "src_dir": str(src_dir),
+            "commit": full_commit,
         }
 
     def _relax_requirements(self, req_file: Path) -> list[str]:
@@ -2023,9 +2136,11 @@ class ToolManager:
         if rc != 0 or not dest_exe.exists():
             raise RuntimeError(f"go install failed (exit {rc}): {last_err}")
         chmod_executable(dest_exe)
+        pin = resolve_tool_pin(spec)
+        ver = pin["version"] or (go_pkg.rsplit("@", 1)[1] if "@" in go_pkg else "go-latest")
         return {
-            "version": "go-latest",
-            "latest_version": "go-latest",
+            "version": ver,
+            "latest_version": ver,
             "executable": str(dest_exe),
             "python": "",
             "src_dir": "",
@@ -2178,13 +2293,19 @@ class ToolManager:
                 if tool.install_type == "exiftool_zip" and not latest:
                     continue
                 cur = self._state.get(tool.id, {})
-                cur["latest_version"] = latest
+                pin = resolve_tool_pin(tool.install_spec)
+                pinned_target = pin["tag"] or pin["version"]
+                target_ver = pinned_target or latest
+                cur["latest_version"] = target_ver
+                cur["upstream_version"] = latest
                 self._state[tool.id] = cur
                 changed = True
                 updates[tool.id] = {
                     "current": cur.get("version", ""),
-                    "latest": latest,
-                    "has_update": bool(cur.get("status") == "installed" and latest and cur.get("version") != latest),
+                    "latest": target_ver,
+                    "upstream": latest,
+                    "pinned": pinned_version_label(tool.install_spec),
+                    "has_update": bool(cur.get("status") == "installed" and target_ver and cur.get("version") != target_ver),
                 }
             if changed:
                 self._save_state()
