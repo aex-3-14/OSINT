@@ -295,7 +295,7 @@ export function renderFindView(host, ctx, animate = false) {
         h("button", {
           class: "btn btn-ghost btn-sm",
           type: "button",
-          style: "padding:0 4px; font-size:11px;",
+          style: "padding:0 4px; font-size:calc(11px * var(--font-scale));",
           text: ti.status !== "installed" ? "+" : "Key",
           onClick: onSetupClick,
         }),
@@ -441,7 +441,7 @@ export function renderFindView(host, ctx, animate = false) {
           state.cases.length
             ? h("select", {
                 class: "select",
-                style: "padding:4px 8px; width:auto; font-size:12px;",
+                style: "padding:4px 8px; width:auto; font-size:calc(12px * var(--font-scale));",
                 onChange: async (e) => {
                   const cid = e.target.value;
                   if (!cid) return;

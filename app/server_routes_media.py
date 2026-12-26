@@ -310,6 +310,8 @@ def dispatch_media_post(
             lim = int(body.get("limit") or 20)
         except (TypeError, ValueError) as exc:
             raise ValueError("Invalid limit parameter.") from exc
+        raw_dork = body.get("dork_opts")
+        dork_opts = raw_dork if isinstance(raw_dork, dict) else None
         with ctx.guard_start():
             rec = ctx.telegram.execute_search(
                 providers=provs,
@@ -319,6 +321,7 @@ def dispatch_media_post(
                 author=str(body.get("author") or ""),
                 channel=str(body.get("channel") or ""),
                 case_id=str(body.get("case_id") or ""),
+                dork_opts=dork_opts,
             )
         handler._send_json({"run": rec})
         return True

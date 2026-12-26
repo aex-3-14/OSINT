@@ -257,15 +257,15 @@ export function renderMonitorView(container, ctx, animate = false) {
       diffPanel.appendChild(h("div", { class: "diff-summary-grid" }, [
         h("div", { class: "diff-stat added" }, [
           h("div", { class: "field-help", text: "New (+)" }),
-          h("div", { style: "font-size:20px; font-weight:700; color:var(--ok-text);", text: `+${ld.added_count}` }),
+          h("div", { style: "font-size:calc(20px * var(--font-scale)); font-weight:700; color:var(--ok-text);", text: `+${ld.added_count}` }),
         ]),
         h("div", { class: "diff-stat removed" }, [
           h("div", { class: "field-help", text: "Removed (−)" }),
-          h("div", { style: "font-size:20px; font-weight:700; color:var(--err-text);", text: `−${ld.removed_count}` }),
+          h("div", { style: "font-size:calc(20px * var(--font-scale)); font-weight:700; color:var(--err-text);", text: `−${ld.removed_count}` }),
         ]),
         h("div", { class: "diff-stat unchanged" }, [
           h("div", { class: "field-help", text: "Unchanged" }),
-          h("div", { style: "font-size:20px; font-weight:700; color:var(--text-dark);", text: String(ld.unchanged_count) }),
+          h("div", { style: "font-size:calc(20px * var(--font-scale)); font-weight:700; color:var(--text-dark);", text: String(ld.unchanged_count) }),
         ]),
       ]));
 
@@ -329,7 +329,7 @@ export function renderMonitorView(container, ctx, animate = false) {
       : h("div", { style: "display:flex; flex-direction:column; gap:7px;" }, notifications.slice(0, 30).map((n) =>
           h("div", { class: `notif-item${n.read ? "" : " unread"} kind-${n.kind || "info"}` }, [
             h("div", { style: "display:flex; justify-content:space-between; gap:8px;" }, [
-              h("strong", { style: "color:var(--text-dark); font-size:13px;", text: n.title }),
+              h("strong", { style: "color:var(--text-dark); font-size:calc(13px * var(--font-scale));", text: n.title }),
               h("span", { class: "field-help mono", text: formatTimeAgo(n.created_at) }),
             ]),
             h("div", { class: "field-help", "data-i18n-skip": "1", style: "margin-top:2px;", text: n.message }),

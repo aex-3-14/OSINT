@@ -285,6 +285,14 @@ KEY_SPECS: list[dict[str, Any]] = [
         "group": "Telegram OSINT (BYOK)",
     },
     {
+        "env": "TGSCAN_API_KEY",
+        "label": "tgscan API Key (Optional)",
+        "provider": "tgscan",
+        "url": "https://github.com/tgscan/tgscan",
+        "note": "Optional token for your self-hosted tgscan full-text search API (https://github.com/tgscan/tgscan, GPL-3.0). Set endpoint URL in the Telegram tab.",
+        "group": "Telegram OSINT (BYOK)",
+    },
+    {
         "env": "TGSTAT_API_KEY",
         "label": "TGStat API Token",
         "provider": "TGStat",

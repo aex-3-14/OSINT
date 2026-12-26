@@ -2,7 +2,6 @@
 import { icon } from "/icons.js";
 import { extLink, h, safeLoopbackUrl, safeMediaUrl, safeUrl, sourceCodeLink } from "/ui_helpers.js";
 import {
-  checkGlyph,
   errorHintFor,
   formatBasicExportText,
   keylessBadge,
@@ -52,43 +51,43 @@ export function buildToolGrid(host, ctx) {
   host.appendChild(
     h(
       "div",
-      { class: "kali-masonry" },
+      { class: "hub-masonry" },
       visibleCats.map(({ cat, tools }, catIdx) => {
         const readyCount = tools.filter((t) => t.state?.status === "installed").length;
-        return h("section", { class: "kali-cat-card", style: `--i:${catIdx}` }, [
-          h("div", { class: "kali-cat-head" }, [
-            icon(cat.id, 18),
-            h("h3", { class: "kali-cat-title", text: cat.name }),
-            h("span", { class: "kali-cat-count", text: `${readyCount}/${tools.length}` }),
+        return h("section", { class: "hub-cat-card", style: `--i:${catIdx}` }, [
+          h("div", { class: "hub-cat-head" }, [
+            h("span", { class: "hub-cat-icon" }, [icon(cat.id, 16)]),
+            h("h3", { class: "hub-cat-title", text: cat.name }),
+            h("span", { class: "hub-cat-count", text: `${readyCount}/${tools.length}` }),
           ]),
           h(
             "div",
-            { class: "kali-tool-list" },
+            { class: "hub-tool-list" },
             tools.map((tool) => {
               const st = tool.state?.status || "not_installed";
               const busy = st === "installing" || st === "queued";
               let metaText = "";
-              let metaCls = "kali-tool-meta";
+              let metaCls = "hub-tool-meta";
               if (st === "failed") {
                 metaText = "failed";
-                metaCls = "kali-tool-meta err";
+                metaCls = "hub-tool-meta err";
               } else if (busy) {
                 metaText = "installing";
               } else if (tool.ask_before_download && st !== "installed") {
                 metaText = "BYOK";
-                metaCls = "kali-tool-meta byok";
+                metaCls = "hub-tool-meta byok";
               } else if (!tool.core && st !== "installed") {
                 metaText = "optional";
-                metaCls = "kali-tool-meta opt";
+                metaCls = "hub-tool-meta opt";
               } else if (st !== "installed") {
                 metaText = "install";
               }
               return h(
                 "div",
-                { class: "kali-tool-row", style: "cursor:pointer;", title: tool.tagline, onClick: () => openTool(tool.id) },
+                { class: "hub-tool-row", style: "cursor:pointer;", title: tool.tagline, onClick: () => openTool(tool.id) },
                 [
                   makeToolIconTile(tool.id, tool.category, "md"),
-                  h("span", { class: "kali-tool-name", text: tool.name }),
+                  h("span", { class: "hub-tool-name", text: tool.name }),
                   safeUrl(tool.repo_url)
                     ? h("a", {
                         class: "tool-src-mini",
@@ -134,15 +133,15 @@ export function renderOverviewView(host, ctx, animate = false) {
     },
   });
 
-  const hero = h("section", { class: "kali-hero" }, [
-    h("div", { class: "kali-hero-inner" }, [
+  const hero = h("section", { class: "hub-hero" }, [
+    h("div", { class: "hub-hero-inner" }, [
       h("h1", { text: "OSINT Tools" }),
       h("p", {
-        class: "kali-hero-sub",
+        class: "hub-hero-sub",
         text: `${ready} of ${total} open-source tools ready locally. Select a tool below or search across all tools.`,
       }),
-      h("div", { class: "kali-pill-search" }, [icon("search", 16), searchInput]),
-      h("div", { class: "kali-hero-actions" }, [
+      h("div", { class: "hub-search" }, [icon("search", 16), searchInput]),
+      h("div", { class: "hub-hero-actions" }, [
         h("button", { class: "btn btn-primary", type: "button", text: "Find All Tools", onClick: () => navigate("find") }),
         coreMissing > 0 && busy === 0
           ? h("button", { class: "btn btn-cta-orange", type: "button", text: `Install Core (${coreMissing})`, onClick: () => navigate("downloads") })
@@ -184,39 +183,39 @@ export function renderOverviewView(host, ctx, animate = false) {
   }
 
   const hasFilter = state.activeCategoryFilter !== "all" || state.overviewSearch.trim() !== "";
-  const filterBar = h("div", { class: "kali-filter-bar" }, [
+  const filterBar = h("div", { class: "hub-filter-bar", role: "group", "aria-label": "All Categories" }, [
     h(
       "button",
       {
-        class: `kali-check${state.activeCategoryFilter === "all" ? " active" : ""}`,
+        class: `hub-pill${state.activeCategoryFilter === "all" ? " active" : ""}`,
         type: "button",
-        style: "background:transparent; border:none; padding:0;",
+        "aria-pressed": state.activeCategoryFilter === "all" ? "true" : "false",
         onClick: () => {
           state.activeCategoryFilter = "all";
           renderOverviewView(host, ctx, true);
         },
       },
-      [h("span", { class: "kali-check-box" }, state.activeCategoryFilter === "all" ? [checkGlyph()] : []), h("span", { text: "All Categories" })],
+      [icon("overview", 13), h("span", { text: "All Categories" })],
     ),
     ...state.categories.map((cat) => {
       const active = state.activeCategoryFilter === cat.id;
       return h(
         "button",
         {
-          class: `kali-check${active ? " active" : ""}`,
+          class: `hub-pill${active ? " active" : ""}`,
           type: "button",
-          style: "background:transparent; border:none; padding:0;",
+          "aria-pressed": active ? "true" : "false",
           onClick: () => {
             state.activeCategoryFilter = active ? "all" : cat.id;
             renderOverviewView(host, ctx, true);
           },
         },
-        [h("span", { class: "kali-check-box" }, active ? [checkGlyph()] : []), h("span", { text: cat.name })],
+        [icon(cat.id, 13), h("span", { text: cat.name })],
       );
     }),
     hasFilter
       ? h("button", {
-          class: "btn btn-secondary btn-sm",
+          class: "hub-pill hub-pill-reset",
           type: "button",
           text: "Reset Filters",
           onClick: () => {
@@ -384,7 +383,7 @@ export function renderToolView(host, ctx, animate = false) {
         h("div", { class: "basic-install-card" }, [
           makeToolIconTile(tool.id, tool.category, "lg"),
           statusBadge(st),
-          h("div", { style: "font-size:15px; font-weight:700; color: var(--text-dark);", text: st === "failed" ? "Install needs attention" : st === "installing" ? `Installing ${tool.name}…` : st === "queued" ? "Waiting in queue" : `${tool.name} isn't installed yet` }),
+          h("div", { style: "font-size:calc(15px * var(--font-scale)); font-weight:700; color: var(--text-dark);", text: st === "failed" ? "Install needs attention" : st === "installing" ? `Installing ${tool.name}…` : st === "queued" ? "Waiting in queue" : `${tool.name} isn't installed yet` }),
           h("div", { class: "field-help", style: "max-width:520px; line-height:1.55;", text: msg }),
           hint
             ? h("div", { class: "basic-notice", style: "max-width:560px; text-align:left;" }, [

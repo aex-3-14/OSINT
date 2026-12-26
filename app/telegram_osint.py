@@ -1,13 +1,17 @@
-"""Telegram OSINT module — BYOK connectors for ChatCrawler, Telemetry, and tgden (MCP/REST).
+"""Telegram OSINT module — 6-category architecture with zero scraping and strict BYOK controls.
+
+Architecture categories:
+1. Search Engine (`tgscan`): full-text message search via self-hosted/custom API (`TGSCAN_API_KEY` optional).
+2. Channel Discovery (`telegago`): Google CSE / dork launcher for public channels (zero scraping;
+   note Google Custom Search JSON API is deprecated and closes Jan 1, 2027).
+3. Channel Analytics (`tgstat`): official TGStat API (`https://api.tgstat.ru`) — mentions, reach, ERR, forwards.
+4. Message Intelligence (`telemetry`): BYOK boolean full-text search, informational links, and messages.
+5. Group Discovery (`tgden`): MIT client (`JustJuice55/tgden-api`) + hosted keyless MCP (`https://tgden.com/api/mcp`).
+6. Author Intelligence (`chatcrawler`): BYOK author posts, username history, and public group activity.
 
 Design & compliance:
 - Zero scraping, zero CAPTCHA bypass, zero spoofed headers, zero auto-downloaded packages.
-- ChatCrawler & Telemetry are proprietary commercial platforms: users configure their own
-  official API endpoint URL and BYOK API key (`CHATCRAWLER_API_KEY`, `TELEMETRY_API_KEY`).
-  No undocumented private endpoint URLs are guessed or hardcoded.
-- tgden provides an MIT open-source client (`JustJuice55/tgden-api`) and a hosted keyless MCP
-  endpoint (`https://tgden.com/api/mcp`, optional `TGDEN_API_KEY`).
-- All outbound calls enforce Lawful Use, private/metadata IP blocking (unless Lab Mode / CIDR
+- All outbound HTTP calls enforce Lawful Use, private/metadata IP blocking (unless Lab Mode / CIDR
   exception is enabled), IP pinning, zero proxies, and disabled HTTP redirects via `safe_post_json` /
   `safe_get_json`.
 - Optional AI synthesis (local Ollama loopback or BYOK OpenAI-compatible endpoint reusing
@@ -39,21 +43,86 @@ from .security import _is_internal_hostname, _parse_ip, is_non_public_ip, safe_g
 logger = logging.getLogger(__name__)
 DEFAULT_TGDEN_MCP_URL = "https://tgden.com/api/mcp"
 DEFAULT_TGSTAT_API_URL = "https://api.tgstat.ru"
+DEFAULT_TELEGAGO_CSE_ID = "006368593537057042503:efxu7xprihg"
+DEFAULT_TELEGAGO_CSE_URL = f"https://cse.google.com/cse?cx={DEFAULT_TELEGAGO_CSE_ID}"
 DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434"
 DEFAULT_OLLAMA_MODEL = "qwen3-vl:2b"
 DEFAULT_AI_BYOK_ENDPOINT = "https://api.openai.com/v1/chat/completions"
 DEFAULT_AI_BYOK_MODEL = "gpt-4o-mini"
 
+PROVIDER_ORDER: tuple[str, ...] = ("tgscan", "telegago", "tgstat", "telemetry", "tgden", "chatcrawler")
+API_CONFIG_PROVIDERS: tuple[str, ...] = ("tgscan", "tgstat", "telemetry", "tgden", "chatcrawler")
+
+TELEGRAM_CATEGORIES: list[dict[str, Any]] = [
+    {
+        "id": "search_engine",
+        "name": "Search Engine",
+        "purpose": "Full-text message search across indexed Telegram chats.",
+        "provider_id": "tgscan",
+        "color": "#06b6d4",
+        "is_api": True,
+    },
+    {
+        "id": "channel_discovery",
+        "name": "Channel Discovery",
+        "purpose": "Find public channels, invites & posts via Google dorks.",
+        "provider_id": "telegago",
+        "color": "#26a269",
+        "is_api": False,
+    },
+    {
+        "id": "channel_analytics",
+        "name": "Channel Analytics",
+        "purpose": "Mentions, average reach, ERR & forwards (TGStat API).",
+        "provider_id": "tgstat",
+        "color": "#367bf0",
+        "is_api": True,
+    },
+    {
+        "id": "message_intelligence",
+        "name": "Message Intelligence",
+        "purpose": "Boolean search, extracted links & message context.",
+        "provider_id": "telemetry",
+        "color": "#fea44c",
+        "is_api": True,
+    },
+    {
+        "id": "group_discovery",
+        "name": "Group Discovery",
+        "purpose": "Public groups, channels, bots & classifieds (MCP).",
+        "provider_id": "tgden",
+        "color": "#a855f7",
+        "is_api": True,
+    },
+    {
+        "id": "author_intelligence",
+        "name": "Author Intelligence",
+        "purpose": "Author posts, username history & public group activity.",
+        "provider_id": "chatcrawler",
+        "color": "#ec4899",
+        "is_api": True,
+    },
+]
+
 TGSTAT_MODE_PATHS: dict[str, str] = {
-    "posts_search": "/posts/search",
-    "channels_search": "/channels/search",
-    "channel_get": "/channels/get",
-    "channel_posts": "/channels/posts",
+    "channel_stat": "/channels/stat",
     "channel_mentions": "/channels/mentions",
     "channel_forwards": "/channels/forwards",
+    "channel_get": "/channels/get",
+    "channel_posts": "/channels/posts",
+    "posts_search": "/posts/search",
+    "channels_search": "/channels/search",
     "words_by_channels": "/words/mentions-by-channels",
 }
-TGSTAT_CHANNEL_MODES = frozenset({"channel_get", "channel_posts", "channel_mentions", "channel_forwards"})
+TGSTAT_CHANNEL_MODES = frozenset({"channel_stat", "channel_get", "channel_posts", "channel_mentions", "channel_forwards"})
+
+TELEGAGO_SCOPES: dict[str, str] = {
+    "all": "(site:t.me OR site:telegram.me OR site:telegra.ph)",
+    "channels": "site:t.me/s/",
+    "groups": "(site:t.me/+ OR site:t.me/joinchat OR inurl:joinchat)",
+    "posts": "site:t.me/s/",
+    "telegraph": "site:telegra.ph",
+}
 
 TGDEN_MODES = (
     "groups",
@@ -67,25 +136,84 @@ TGDEN_MODES = (
 )
 
 PROVIDER_META: dict[str, dict[str, Any]] = {
-    "chatcrawler": {
-        "id": "chatcrawler",
-        "name": "ChatCrawler",
-        "tagline": "Author posts across public Telegram spaces, username history & group activity.",
-        "license": "Proprietary (BYOK)",
-        "key_env": "CHATCRAWLER_API_KEY",
-        "key_required": True,
-        "website_url": "https://chatcrawler.app",
-        "docs_url": "https://chatcrawler.app",
+    "tgscan": {
+        "id": "tgscan",
+        "name": "tgscan",
+        "category": "search_engine",
+        "category_name": "Search Engine",
+        "is_api": True,
+        "browser_only": False,
+        "tier": "self_hosted",
+        "tagline": "Full-text message search across your self-hosted tgscan index or compatible API.",
+        "license": "GPL-3.0 (self-hosted)",
+        "key_env": "TGSCAN_API_KEY",
+        "key_required": False,
+        "website_url": "https://github.com/tgscan/tgscan",
+        "docs_url": "https://github.com/tgscan/tgscan",
+        "source_url": "https://github.com/tgscan/tgscan",
+        "modes": [
+            {"id": "messages", "label": "Full-Text Messages"},
+            {"id": "channels", "label": "Channels & Groups"},
+            {"id": "history", "label": "Chat History"},
+        ],
+    },
+    "telegago": {
+        "id": "telegago",
+        "name": "Telegago",
+        "category": "channel_discovery",
+        "category_name": "Channel Discovery",
+        "is_api": False,
+        "browser_only": True,
+        "tier": "browser",
+        "tagline": "Telegago-style Google CSE & dork builder for public channels, groups & Telegraph.",
+        "license": "Public web CSE (zero scraping)",
+        "key_env": "",
+        "key_required": False,
+        "website_url": DEFAULT_TELEGAGO_CSE_URL,
+        "docs_url": DEFAULT_TELEGAGO_CSE_URL,
         "source_url": "",
         "modes": [
-            {"id": "author_posts", "label": "Author Posts"},
-            {"id": "username_history", "label": "Username History"},
-            {"id": "group_activity", "label": "Public Group Activity"},
+            {"id": "all", "label": "All Telegram"},
+            {"id": "channels", "label": "Public Channels"},
+            {"id": "groups", "label": "Groups & Invites"},
+            {"id": "posts", "label": "Channel Posts"},
+            {"id": "telegraph", "label": "Telegraph Articles"},
+        ],
+    },
+    "tgstat": {
+        "id": "tgstat",
+        "name": "TGStat",
+        "category": "channel_analytics",
+        "category_name": "Channel Analytics",
+        "is_api": True,
+        "browser_only": False,
+        "tier": "byok",
+        "tagline": "Official API: channel reach & ERR, mentions, forwards, posts & keyword breakdown.",
+        "license": "Proprietary (BYOK · Official API)",
+        "key_env": "TGSTAT_API_KEY",
+        "key_required": True,
+        "website_url": "https://tgstat.ru",
+        "docs_url": "https://api.tgstat.ru/docs/ru/start/intro.html",
+        "source_url": "",
+        "modes": [
+            {"id": "channel_stat", "label": "Reach & ERR"},
+            {"id": "channel_mentions", "label": "Mentions"},
+            {"id": "channel_forwards", "label": "Forwards"},
+            {"id": "channel_get", "label": "Channel Info"},
+            {"id": "channel_posts", "label": "Channel Posts"},
+            {"id": "posts_search", "label": "Posts Search"},
+            {"id": "channels_search", "label": "Channel Search"},
+            {"id": "words_by_channels", "label": "Mentions by Channel"},
         ],
     },
     "telemetry": {
         "id": "telemetry",
         "name": "Telemetry",
+        "category": "message_intelligence",
+        "category_name": "Message Intelligence",
+        "is_api": True,
+        "browser_only": False,
+        "tier": "byok",
         "tagline": "Full-text boolean search across public Telegram messages & informational links.",
         "license": "Proprietary (BYOK)",
         "key_env": "TELEMETRY_API_KEY",
@@ -95,13 +223,18 @@ PROVIDER_META: dict[str, dict[str, Any]] = {
         "source_url": "",
         "modes": [
             {"id": "fulltext", "label": "Boolean Full-Text"},
-            {"id": "mentions_graph", "label": "Mentions & Forwards"},
+            {"id": "mentions_graph", "label": "Links & Mentions"},
             {"id": "channel_analytics", "label": "Channel Analytics"},
         ],
     },
     "tgden": {
         "id": "tgden",
         "name": "tgden",
+        "category": "group_discovery",
+        "category_name": "Group Discovery",
+        "is_api": True,
+        "browser_only": False,
+        "tier": "keyless",
         "tagline": "Search large public Telegram group chats, channels, bots, posts & classifieds.",
         "license": "MIT client (JustJuice55/tgden-api) · Hosted MCP",
         "key_env": "TGDEN_API_KEY",
@@ -120,29 +253,37 @@ PROVIDER_META: dict[str, dict[str, Any]] = {
             {"id": "buyer-preview", "label": "Buyer Preview"},
         ],
     },
-    "tgstat": {
-        "id": "tgstat",
-        "name": "TGStat",
-        "tagline": "Official API: post search, channel stats, mentions/forwards graph & keyword breakdown.",
-        "license": "Proprietary (BYOK · Official API)",
-        "key_env": "TGSTAT_API_KEY",
+    "chatcrawler": {
+        "id": "chatcrawler",
+        "name": "ChatCrawler",
+        "category": "author_intelligence",
+        "category_name": "Author Intelligence",
+        "is_api": True,
+        "browser_only": False,
+        "tier": "byok",
+        "tagline": "Author posts across public Telegram spaces, username history & group activity.",
+        "license": "Proprietary (BYOK)",
+        "key_env": "CHATCRAWLER_API_KEY",
         "key_required": True,
-        "website_url": "https://tgstat.ru",
-        "docs_url": "https://api.tgstat.ru/docs/ru/start/intro.html",
+        "website_url": "https://chatcrawler.app",
+        "docs_url": "https://chatcrawler.app",
         "source_url": "",
         "modes": [
-            {"id": "posts_search", "label": "Posts Search (/posts/search)"},
-            {"id": "channels_search", "label": "Channel Search (/channels/search)"},
-            {"id": "channel_get", "label": "Channel Info (/channels/get)"},
-            {"id": "channel_posts", "label": "Channel Posts (/channels/posts)"},
-            {"id": "channel_mentions", "label": "Mentions (/channels/mentions)"},
-            {"id": "channel_forwards", "label": "Forwards (/channels/forwards)"},
-            {"id": "words_by_channels", "label": "Mentions by Channel"},
+            {"id": "author_posts", "label": "Author Posts"},
+            {"id": "username_history", "label": "Username History"},
+            {"id": "group_activity", "label": "Public Group Activity"},
         ],
     },
 }
 
 DEFAULT_CONFIG: dict[str, Any] = {
+    "tgscan": {
+        "endpoint": "",
+        "method": "POST",
+        "auth_header": "bearer",  # bearer | x-api-key | query_token | none
+        "query_param": "query",
+        "limit_param": "limit",
+    },
     "chatcrawler": {
         "endpoint": "",
         "method": "POST",
@@ -274,6 +415,114 @@ def _build_auth_headers(auth_mode: str, api_key: str) -> dict[str, str]:
     return headers
 
 
+def _parse_int_opt(val: Any) -> int | None:
+    if isinstance(val, bool) or val is None:
+        return None
+    if isinstance(val, (int, float)):
+        return int(val)
+    s = str(val).replace(",", "").strip()
+    return int(s) if s.isdigit() else None
+
+
+def _parse_float_opt(val: Any) -> float | None:
+    if isinstance(val, bool) or val is None:
+        return None
+    if isinstance(val, (int, float)):
+        return round(float(val), 2)
+    try:
+        return round(float(str(val).replace("%", "").replace(",", "").strip()), 2)
+    except ValueError:
+        return None
+
+
+def build_telegago_dork(
+    query: str,
+    *,
+    scope: str = "all",
+    exact: str = "",
+    exclude: str = "",
+    lang: str = "",
+) -> dict[str, Any]:
+    """Build safe, zero-scraping Telegago/Google dork query strings and official browser links."""
+    scope_key = scope if scope in TELEGAGO_SCOPES else "all"
+    parts: list[str] = [TELEGAGO_SCOPES[scope_key]]
+    clean_q = str(query or "").strip()
+    clean_exact = str(exact or "").strip().strip('"')
+    clean_exclude = str(exclude or "").strip()
+    clean_lang = re.sub(r"[^a-zA-Z\-]", "", str(lang or "").strip()).lower()[:8]
+
+    if clean_q:
+        parts.append(clean_q)
+    if clean_exact:
+        parts.append(f'"{clean_exact}"')
+    for tok in re.split(r"[\s,]+", clean_exclude):
+        w = tok.lstrip("-").strip()
+        if w:
+            parts.append(f"-{w}")
+    dork_query = " ".join(parts).strip()
+
+    # Telegago CSE is already scoped to Telegram domains, so omit redundant site: operators there.
+    cse_parts: list[str] = []
+    if clean_q:
+        cse_parts.append(clean_q)
+    if clean_exact:
+        cse_parts.append(f'"{clean_exact}"')
+    for tok in re.split(r"[\s,]+", clean_exclude):
+        w = tok.lstrip("-").strip()
+        if w:
+            cse_parts.append(f"-{w}")
+    if scope_key == "channels":
+        cse_parts.append("inurl:/s/")
+    elif scope_key == "groups":
+        cse_parts.append("joinchat OR +")
+    elif scope_key == "telegraph":
+        cse_parts.append("site:telegra.ph")
+    cse_query = " ".join(cse_parts).strip() or clean_q or "telegram"
+
+    google_params: dict[str, str] = {"q": dork_query}
+    if clean_lang:
+        google_params["lr"] = f"lang_{clean_lang[:2]}"
+
+    links = [
+        {
+            "engine": "Telegago CSE",
+            "title": f"Telegago CSE · {cse_query}",
+            "url": f"https://cse.google.com/cse?cx={urllib.parse.quote(DEFAULT_TELEGAGO_CSE_ID, safe='')}&q={urllib.parse.quote(cse_query, safe='')}",
+            "snippet": "Public Google Custom Search scoped to t.me, telegram.me, and telegra.ph (opens in browser).",
+        },
+        {
+            "engine": "Google",
+            "title": f"Google Dork · {dork_query}",
+            "url": f"https://www.google.com/search?{urllib.parse.urlencode(google_params)}",
+            "snippet": "Standard Google search using Telegram site: operators (no API key, no scraping).",
+        },
+        {
+            "engine": "DuckDuckGo",
+            "title": f"DuckDuckGo · {dork_query}",
+            "url": f"https://duckduckgo.com/?{urllib.parse.urlencode({'q': dork_query})}",
+            "snippet": "Privacy-respecting search engine with the same Telegram site: filter.",
+        },
+        {
+            "engine": "Yandex",
+            "title": f"Yandex · {dork_query}",
+            "url": f"https://yandex.com/search/?{urllib.parse.urlencode({'text': dork_query})}",
+            "snippet": "Strong indexing of Russian/CIS public Telegram channels and posts.",
+        },
+        {
+            "engine": "Bing",
+            "title": f"Bing · {dork_query}",
+            "url": f"https://www.bing.com/search?{urllib.parse.urlencode({'q': dork_query})}",
+            "snippet": "Alternative web index for public Telegram channel previews.",
+        },
+    ]
+    return {
+        "scope": scope_key,
+        "dork_query": dork_query,
+        "cse_query": cse_query,
+        "links": links,
+    }
+
+
 def _extract_records(payload: Any) -> list[dict[str, Any]]:
     """Extract list of result dicts from REST envelopes or MCP JSON-RPC responses."""
     if payload is None:
@@ -376,12 +625,34 @@ def normalize_provider_results(
         else:
             posted_at = str(posted_raw)[:32]
         kind = str(rec.get("type") or rec.get("peer_type") or rec.get("kind") or mode or "entry").strip()[:32]
-        members_raw = rec.get("members") or rec.get("subscribers") or rec.get("member_count") or rec.get("participants_count")
-        members: int | None = None
-        if isinstance(members_raw, (int, float)):
-            members = int(members_raw)
-        elif isinstance(members_raw, str) and members_raw.replace(",", "").isdigit():
-            members = int(members_raw.replace(",", ""))
+        members = _parse_int_opt(
+            rec.get("members") or rec.get("subscribers") or rec.get("member_count") or rec.get("participants_count")
+        )
+        stats: dict[str, Any] = {}
+        avg_reach = _parse_int_opt(rec.get("avg_post_reach"))
+        err_pct = _parse_float_opt(rec.get("err_percent"))
+        views = _parse_int_opt(rec.get("views") or rec.get("views_count") or rec.get("viewsCount"))
+        forwards = _parse_int_opt(rec.get("forwards") or rec.get("forwards_count") or rec.get("forwardsCount"))
+        ci_index = _parse_float_opt(rec.get("ci_index"))
+        reach_12h = _parse_int_opt(rec.get("adv_post_reach_12h"))
+        reach_24h = _parse_int_opt(rec.get("adv_post_reach_24h"))
+        reach_48h = _parse_int_opt(rec.get("adv_post_reach_48h"))
+        if avg_reach is not None:
+            stats["avg_post_reach"] = avg_reach
+        if err_pct is not None:
+            stats["err_percent"] = err_pct
+        if views is not None:
+            stats["views"] = views
+        if forwards is not None:
+            stats["forwards"] = forwards
+        if ci_index is not None:
+            stats["ci_index"] = ci_index
+        if reach_12h is not None:
+            stats["reach_12h"] = reach_12h
+        if reach_24h is not None:
+            stats["reach_24h"] = reach_24h
+        if reach_48h is not None:
+            stats["reach_48h"] = reach_48h
 
         # Confidence / relevance scoring (0.20..0.96), sorted highest first
         score_raw = rec.get("score") or rec.get("relevance") or rec.get("confidence") or rec.get("trust_score")
@@ -416,7 +687,19 @@ def normalize_provider_results(
         raw_entities = extract_entities_from_text(combined)[:20]
 
         value = title or (snippet[:120] if snippet else f"Result #{idx + 1}")
-        meta_parts = [p for p in [f"@{handle}" if handle else "", f"{members:,} members" if members is not None else "", posted_at] if p]
+        meta_parts = [
+            p
+            for p in [
+                f"@{handle}" if handle else "",
+                f"{members:,} members" if members is not None else "",
+                f"reach {avg_reach:,}" if avg_reach is not None else "",
+                f"ERR {err_pct}%" if err_pct is not None else "",
+                f"views {views:,}" if views is not None else "",
+                f"fwds {forwards:,}" if forwards is not None else "",
+                posted_at,
+            ]
+            if p
+        ]
         source_urls = []
         if meta.get("source_url"):
             source_urls.append({"name": f"{meta['name']} code", "url": meta["source_url"]})
@@ -427,6 +710,8 @@ def normalize_provider_results(
             "id": uuid.uuid4().hex[:10],
             "provider": provider_id,
             "provider_name": meta["name"],
+            "category": meta.get("category", ""),
+            "category_name": meta.get("category_name", ""),
             "mode": mode,
             "kind": kind,
             "title": value[:180],
@@ -434,8 +719,9 @@ def normalize_provider_results(
             "handle": handle,
             "author": str(rec.get("author") or rec.get("sender") or "")[:80],
             "snippet": snippet[:600],
-            "meta": " · ".join(meta_parts)[:200],
+            "meta": " · ".join(meta_parts)[:240],
             "members": members,
+            "stats": stats,
             "posted_at": posted_at,
             "target_url": target_url,
             "confidence": round(conf, 4),
@@ -569,7 +855,7 @@ class TelegramConfigStore:
             raise ValueError("Expected JSON object.")
         with self._lock:
             next_data = json.loads(json.dumps(self._data))
-            for pid in ("chatcrawler", "telemetry", "tgden", "tgstat"):
+            for pid in API_CONFIG_PROVIDERS:
                 sec = patch.get(pid)
                 if not isinstance(sec, dict):
                     continue
@@ -577,7 +863,7 @@ class TelegramConfigStore:
                     next_data[pid]["endpoint"] = _validate_api_endpoint(
                         str(sec["endpoint"] or ""),
                         security=self.security,
-                        allow_empty=(pid in ("chatcrawler", "telemetry")),
+                        allow_empty=(pid in ("tgscan", "chatcrawler", "telemetry")),
                     )
                 if "method" in sec:
                     m = str(sec["method"] or "POST").strip().upper()
@@ -729,10 +1015,19 @@ class TelegramManager:
         cfg = self.config.get()
         configured_keys = self.key_store.configured_set() if self.key_store is not None else set()
         providers: list[dict[str, Any]] = []
-        for pid in ("chatcrawler", "telemetry", "tgden", "tgstat"):
+        for pid in PROVIDER_ORDER:
             meta = PROVIDER_META[pid]
-            pcfg = cfg[pid]
-            has_key = meta["key_env"] in configured_keys
+            if meta.get("browser_only"):
+                providers.append({
+                    **meta,
+                    "config": {},
+                    "key_configured": False,
+                    "endpoint_configured": True,
+                    "ready": True,
+                })
+                continue
+            pcfg = cfg.get(pid) or {}
+            has_key = bool(meta["key_env"] and meta["key_env"] in configured_keys)
             has_ep = bool(pcfg.get("endpoint"))
             ready = has_ep and (has_key or not meta["key_required"])
             providers.append({
@@ -743,6 +1038,7 @@ class TelegramManager:
                 "ready": ready,
             })
         return {
+            "categories": TELEGRAM_CATEGORIES,
             "providers": providers,
             "config": cfg,
             "ai_key_configured": "VLM_API_KEY" in configured_keys,
@@ -909,18 +1205,69 @@ class TelegramManager:
         limit: int,
         author: str,
         channel: str,
+        dork_opts: dict[str, Any] | None = None,
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         t0 = time.time()
         meta = PROVIDER_META[pid]
+        if meta.get("browser_only") and pid == "telegago":
+            opts = dork_opts or {}
+            built = build_telegago_dork(
+                query or channel or author,
+                scope=mode or "all",
+                exact=str(opts.get("exact") or ""),
+                exclude=str(opts.get("exclude") or ""),
+                lang=str(opts.get("lang") or ""),
+            )
+            items: list[dict[str, Any]] = []
+            for idx, lnk in enumerate(built["links"]):
+                items.append({
+                    "id": uuid.uuid4().hex[:10],
+                    "provider": "telegago",
+                    "provider_name": "Telegago",
+                    "category": "channel_discovery",
+                    "category_name": "Channel Discovery",
+                    "mode": built["scope"],
+                    "kind": "dork_link",
+                    "is_dork": True,
+                    "title": lnk["title"][:180],
+                    "value": built["dork_query"][:240],
+                    "handle": "",
+                    "author": "",
+                    "snippet": lnk["snippet"],
+                    "meta": f"{lnk['engine']} · zero scraping",
+                    "members": None,
+                    "stats": {},
+                    "posted_at": "",
+                    "target_url": safe_http_url(lnk["url"]),
+                    "confidence": round(max(0.5, 0.85 - idx * 0.04), 4),
+                    "probability_pct": int(round(max(0.5, 0.85 - idx * 0.04) * 100)),
+                    "sources": ["Telegago"],
+                    "source_urls": [{"name": "Telegago CSE", "url": DEFAULT_TELEGAGO_CSE_URL}],
+                    "mentions": [],
+                    "linked_channels": [],
+                    "entities": [],
+                })
+            return (
+                {
+                    "status": "ok",
+                    "http_status": 200,
+                    "error": "",
+                    "result_count": len(items),
+                    "duration_s": round(time.time() - t0, 2),
+                    "dork_query": built["dork_query"],
+                },
+                items,
+            )
+
         pcfg = self.config.get()[pid]
         endpoint = str(pcfg.get("endpoint") or "").strip()
-        api_key = self.key_store.get(meta["key_env"]) if self.key_store else ""
+        api_key = self.key_store.get(meta["key_env"]) if (self.key_store and meta.get("key_env")) else ""
 
         if not endpoint:
             return (
                 {
                     "status": "not_configured",
-                    "error": f"Configure official {meta['name']} API endpoint in BYOK & Models.",
+                    "error": f"Configure official {meta['name']} API endpoint in Connectors & AI.",
                     "result_count": 0,
                     "duration_s": 0.0,
                 },
@@ -966,7 +1313,7 @@ class TelegramManager:
                     qdict_ts["channelId"] = f"@{handle_ts}" if handle_ts else raw_ch
                 else:
                     qdict_ts["q"] = query or author or channel
-                if mode not in ("channel_get", "words_by_channels"):
+                if mode not in ("channel_get", "channel_stat", "words_by_channels"):
                     qdict_ts["limit"] = max(1, min(50, limit))
                 full_url = f"{base_ep}{ep_path}?{urllib.parse.urlencode(qdict_ts)}"
                 status_code, raw_body = safe_get_json(
@@ -1127,6 +1474,7 @@ class TelegramManager:
         author: str = "",
         channel: str = "",
         case_id: str = "",
+        dork_opts: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Run one or more Telegram OSINT connectors synchronously and persist normalized results."""
         if self.security is not None:
@@ -1134,11 +1482,12 @@ class TelegramManager:
         q = str(query or "").strip()
         auth_s = str(author or "").strip()
         ch_s = str(channel or "").strip()
-        if not (q or auth_s or ch_s):
+        dork_exact = str((dork_opts or {}).get("exact") or "").strip()
+        if not (q or auth_s or ch_s or dork_exact):
             raise ValueError("Enter a search query, author handle, or public channel username.")
         chosen = [p for p in providers if p in PROVIDER_META]
         if not chosen:
-            raise ValueError("Select at least one provider (ChatCrawler, Telemetry, tgden, or TGStat).")
+            raise ValueError("Select at least one provider (tgscan, Telegago, TGStat, Telemetry, tgden, or ChatCrawler).")
         lim = max(1, min(100, int(limit or 20)))
         mmap = {k: str(v or "") for k, v in (mode_map or {}).items() if k in PROVIDER_META}
 
@@ -1162,7 +1511,10 @@ class TelegramManager:
             default_mode = PROVIDER_META[pid]["modes"][0]["id"]
             mode = mmap.get(pid) or default_mode
             try:
-                st, items = self._call_provider(pid, mode, q, lim, auth_s, ch_s)
+                if pid == "telegago":
+                    st, items = self._call_provider(pid, mode, q, lim, auth_s, ch_s, dork_opts=dork_opts)
+                else:
+                    st, items = self._call_provider(pid, mode, q, lim, auth_s, ch_s)
                 return pid, st, items
             except Exception as exc:
                 return (
@@ -1235,7 +1587,7 @@ class TelegramManager:
         if not ai_cfg.get("enabled"):
             return (
                 {
-                    "error": "AI synthesis is OFF by default. Enable it in BYOK & Models first.",
+                    "error": "AI synthesis is OFF by default. Enable it in Connectors & AI first.",
                     "ai_disabled": True,
                 },
                 428,

@@ -288,6 +288,94 @@ function browserSearchUrl(query) {
   return `https://duckduckgo.com/?q=${encodeURIComponent(String(query || "").trim())}`;
 }
 
+export const MANUAL_REVERSE_IMAGE_PORTALS = [
+  { label: "Google Lens", url: "https://lens.google.com/" },
+  { label: "Yandex Images", url: "https://yandex.com/images/" },
+  { label: "Bing Visual Search", url: "https://www.bing.com/visualsearch" },
+  { label: "TinEye", url: "https://tineye.com/" },
+];
+
+async function blobToPng(blob) {
+  if (blob.type === "image/png") return blob;
+  const objUrl = URL.createObjectURL(blob);
+  try {
+    const img = new Image();
+    await new Promise((resolve, reject) => {
+      img.onload = resolve;
+      img.onerror = () => reject(new Error("decode failed"));
+      img.src = objUrl;
+    });
+    const canvas = document.createElement("canvas");
+    canvas.width = img.naturalWidth;
+    canvas.height = img.naturalHeight;
+    const ctx2d = canvas.getContext("2d");
+    if (!ctx2d) throw new Error("canvas unavailable");
+    ctx2d.drawImage(img, 0, 0);
+    const png = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+    if (!png) throw new Error("png encode failed");
+    return png;
+  } finally {
+    URL.revokeObjectURL(objUrl);
+  }
+}
+
+async function copyImageToClipboard(item, toast) {
+  const safeSrc = safeMediaUrl(item?.image_url);
+  const hasLocalUrl = Boolean(safeSrc && safeSrc.startsWith("/"));
+  const localBlob = typeof Blob !== "undefined" && item?.local_blob instanceof Blob ? item.local_blob : null;
+  if (!hasLocalUrl && !localBlob) {
+    toast("No local photo preview to copy.", "err");
+    return;
+  }
+  if (!navigator.clipboard?.write || typeof ClipboardItem === "undefined") {
+    toast("Browser clipboard image copy is unavailable — drag or save the photo manually.", "err");
+    return;
+  }
+  try {
+    const pngPromise = (async () => {
+      let blob = hasLocalUrl ? null : localBlob;
+      if (!blob) {
+        const res = await fetch(safeSrc);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        blob = await res.blob();
+      }
+      return blobToPng(blob);
+    })();
+    await navigator.clipboard.write([new ClipboardItem({ "image/png": pngPromise })]);
+    toast("Image copied — paste (Ctrl+V) on the search site.", "ok");
+  } catch {
+    toast("Could not copy image to clipboard.", "err");
+  }
+}
+
+export function buildManualReverseSearchPanel(item, toast) {
+  const safeSrc = safeMediaUrl(item?.image_url);
+  const hasLocalUrl = Boolean(safeSrc && safeSrc.startsWith("/"));
+  const hasLocalBlob = typeof Blob !== "undefined" && item?.local_blob instanceof Blob;
+  const canCopy = hasLocalUrl || hasLocalBlob;
+  return h("div", { class: "panel", style: "margin-bottom:16px;" }, [
+    h("div", { class: "panel-header" }, [
+      h("div", { style: "display:flex; align-items:center; gap:7px;" }, [
+        icon("search", 15),
+        h("h3", { class: "panel-title", text: "Manual Reverse Image Search" }),
+      ]),
+      h("span", { class: "badge badge-neutral", text: "No auto-upload" }),
+    ]),
+    h("div", { class: "field-help", style: "margin-bottom:10px;", text: "Open an official search engine in your browser and paste or upload the photo yourself. This app never sends your file automatically." }),
+    h("div", { class: "links-inline-row", style: "gap:8px; align-items:center; flex-wrap:wrap;" }, [
+      h("button", {
+        class: "btn btn-secondary btn-sm",
+        type: "button",
+        disabled: !canCopy,
+        title: canCopy ? "Copy local photo to clipboard for pasting into a reverse image search site" : "No local photo preview to copy.",
+        text: "Copy Photo",
+        onClick: () => copyImageToClipboard(item, toast),
+      }),
+      ...MANUAL_REVERSE_IMAGE_PORTALS.map((p) => extLink(p.url, p.label)),
+    ]),
+  ]);
+}
+
 function extractOcrPivot(line) {
   const s = String(line || "");
   const em = s.match(/[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}/);
@@ -532,7 +620,7 @@ function buildItemStudioPanels(item, ctx) {
                   style: `background:${pt.kind === "exif" ? "#16a34a" : (pt.probability_pct >= 45 ? "#16a34a" : pt.probability_pct >= 20 ? "#367bf0" : pt.probability_pct >= 10 ? "#e5a50a" : "#8892a4")}`,
                   text: pt.pinLabel,
                 }),
-                h("strong", { style: "font-size:12.5px; color:var(--text-dark);", text: pt.kind === "exif" ? "EXIF GPS (Exact)" : `${pt.source || "GeoCLIP"} #${pt.rank}` }),
+                h("strong", { style: "font-size:calc(12.5px * var(--font-scale)); color:var(--text-dark);", text: pt.kind === "exif" ? "EXIF GPS (Exact)" : `${pt.source || "GeoCLIP"} #${pt.rank}` }),
               ]),
               probBadge(pt.probability_pct, { withBar: false }),
             ]),
@@ -718,7 +806,7 @@ function buildItemStudioPanels(item, ctx) {
       const dateIn = h("input", {
         class: "input mono",
         type: "date",
-        style: "max-width:160px; padding:4px 8px; font-size:12px;",
+        style: "max-width:160px; padding:4px 8px; font-size:calc(12px * var(--font-scale));",
         value: curSolar?.date || new Date().toISOString().slice(0, 10),
       });
       const runEstimate = async (overrideDate = "") => {
@@ -1085,7 +1173,7 @@ function renderModelsAndVlmTab(wrap, ctx) {
           offloadCb,
         ]),
         h("div", { style: "display:flex; gap:10px; align-items:center; flex-wrap:wrap;" }, [
-          h("label", { style: "font-size:12px; color:var(--text-muted);", text: "Idle timeout" }),
+          h("label", { style: "font-size:calc(12px * var(--font-scale)); color:var(--text-muted);", text: "Idle timeout" }),
           idleSel,
           h("button", {
             class: "btn btn-secondary btn-sm",
@@ -1406,6 +1494,7 @@ export function renderGeoPhotoView(container, ctx, animate = false) {
         body: file,
       });
       state.geoSingleFile = res;
+      state.geoSingleBlob = file;
       toast(`Ready: ${res.name}`, "ok");
       ctx.renderMain();
     } catch (e) {
@@ -1566,6 +1655,8 @@ export function renderGeoPhotoView(container, ctx, animate = false) {
     ]));
 
     const itemToShow = state.activeGeoItem || activeJob?.items?.[0] || null;
+    const reverseTarget = itemToShow || (state.geoSingleBlob ? { local_blob: state.geoSingleBlob } : null);
+    wrap.appendChild(buildManualReverseSearchPanel(reverseTarget, toast));
     if (itemToShow) {
       wrap.appendChild(buildItemStudioPanels(itemToShow, ctx));
     } else if (isRunning) {
@@ -2006,7 +2097,7 @@ function renderVideoTab(wrap, ctx) {
       activeJob.transcript?.segments?.length
         ? h("div", {}, [
             h("div", { style: "display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px; flex-wrap:wrap;" }, [
-              h("strong", { style: "font-size:12.5px; color:var(--text-dark);", text: `Transcript (${activeJob.transcript.language || "?"} · ${activeJob.transcript.segments.length} segments)` }),
+              h("strong", { style: "font-size:calc(12.5px * var(--font-scale)); color:var(--text-dark);", text: `Transcript (${activeJob.transcript.language || "?"} · ${activeJob.transcript.segments.length} segments)` }),
               h("input", {
                 class: "basic-filter-input",
                 type: "text",

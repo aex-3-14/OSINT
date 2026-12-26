@@ -290,9 +290,9 @@ export function renderWorkflowsView(container, ctx, animate = false) {
         outPort,
         h("div", { style: "display:flex; align-items:center; gap:6px; margin-bottom:4px;" }, [
           toolIcon(step.tool_id, tObj?.category, 13),
-          h("strong", { style: "font-size:12.5px; color:var(--text-dark); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;", text: step.label }),
+          h("strong", { style: "font-size:calc(12.5px * var(--font-scale)); color:var(--text-dark); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;", text: step.label }),
         ]),
-        h("div", { class: "field-help mono", style: "font-size:10.5px;", text: `${step.input_mode}` }),
+        h("div", { class: "field-help mono", style: "font-size:calc(10.5px * var(--font-scale));", text: `${step.input_mode}` }),
       );
 
       let dragging = null;
@@ -427,7 +427,7 @@ export function renderWorkflowsView(container, ctx, animate = false) {
               onClick: () => { state.wfActiveLogStepId = state.wfActiveLogStepId === s.id ? "" : s.id; ctx.renderMain(); },
             }, [
               h("div", { style: "display:flex; justify-content:space-between; gap:6px; align-items:center;" }, [
-                h("strong", { style: "font-size:12.5px; color:var(--text-dark);", text: s.label }),
+                h("strong", { style: "font-size:calc(12.5px * var(--font-scale)); color:var(--text-dark);", text: s.label }),
                 s.repo_url ? sourceCodeLink(s.repo_url, "src") : null,
               ]),
               h("div", { style: "display:flex; gap:5px; align-items:center; margin-top:4px;" }, [

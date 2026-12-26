@@ -25,7 +25,7 @@ from typing import Any
 
 from .builtin_recon import run_builtin_lookup
 from .geolocate import map_links, run_geoclip_predict, run_image_locator
-from .geophoto import detect_osv5m_status, reverse_geocode_offline, run_osv5m_batch
+from .geophoto import detect_osv5m_status, fuse_geoclip_and_osv5m, reverse_geocode_offline, run_osv5m_batch
 from .installer import ToolManager
 from .platform_utils import csv_safe_row, load_json_safe, popen_kwargs, terminate_process_tree, write_private_json
 from .probability import extract_subdomains, get_source_info, sort_findings
@@ -385,6 +385,7 @@ class SearchAggregator:
         self._tool_logs: dict[str, dict[str, list[str]]] = {}
         self._procs: dict[str, list[subprocess.Popen[str]]] = {}
         self._stop_flags: dict[str, threading.Event] = {}
+        self._geo_raw: dict[str, dict[str, Any]] = {}
         self._subscribers: list[queue.Queue[dict[str, Any]]] = []
         self._load_history()
 
@@ -487,7 +488,7 @@ class SearchAggregator:
                     "hint": "Telegram module unavailable",
                 }
             st = self.telegram.get_status()
-            provs = st.get("providers") or []
+            provs = [p for p in (st.get("providers") or []) if p.get("is_api", True)]
             ready_provs = [p["name"] for p in provs if p.get("ready")]
             return {
                 "id": "telegram",
@@ -767,6 +768,7 @@ class SearchAggregator:
             self._tool_logs[search_id] = {}
             self._procs[search_id] = []
             self._stop_flags[search_id] = stop_ev
+            self._geo_raw[search_id] = {}
 
         self._emit_snapshot(search_id)
         threading.Thread(
@@ -802,6 +804,64 @@ class SearchAggregator:
         for th in threads:
             th.join()
 
+        if goal["id"] == "image_location" and not stop_ev.is_set():
+            with self._lock:
+                raw_geo = dict(self._geo_raw.get(search_id) or {})
+            geo_locs = raw_geo.get("geoclip")
+            osv_pred = raw_geo.get("osv5m")
+            if isinstance(geo_locs, list) and geo_locs and isinstance(osv_pred, dict) and osv_pred:
+                fused_preds, _fus_meta = fuse_geoclip_and_osv5m(geo_locs, osv_pred, data_dir=self.data_dir)
+                with self._lock:
+                    s_cur = self._sessions.get(search_id)
+                    imap = self._items_map.get(search_id)
+                    if s_cur is not None and imap is not None and fused_preds:
+                        kept = {k: v for k, v in imap.items() if not v.get("ai_scored")}
+                        replaced_ai = len(imap) - len(kept)
+                        imap.clear()
+                        imap.update(kept)
+                        for p in fused_preds:
+                            lat, lon = float(p["lat"]), float(p["lon"])
+                            key = f"geo:{round(lat, 3)},{round(lon, 3)}"
+                            src_lbl = str(p.get("source") or "")
+                            has_geo = "GeoCLIP" in src_lbl
+                            has_osv = "OSV-5M" in src_lbl
+                            if has_geo and has_osv:
+                                sources = ["GeoCLIP (AI Geo)", "OSV-5M (MIT weights)"]
+                            elif has_osv:
+                                sources = ["OSV-5M (MIT weights)"]
+                            else:
+                                sources = ["GeoCLIP (AI Geo)"]
+                            addr = str(p.get("address") or "")
+                            val = f"{addr} ({lat:.5f}, {lon:.5f})" if addr else f"{lat:.5f}, {lon:.5f}"
+                            meta_parts = [f"{lat:.5f}, {lon:.5f}"]
+                            if p.get("centroid_blended"):
+                                meta_parts.append("centroid refined")
+                            if p.get("osv5m_agreement") not in (None, "unavailable", "backup"):
+                                meta_parts.append(str(p["osv5m_agreement"]).replace("_", " "))
+                            elif p.get("osv5m_agreement") == "backup":
+                                meta_parts.append("MIT weights only")
+                            entry = {
+                                "value": val,
+                                "kind": f"AI {int(p['probability_pct'])}%",
+                                "meta": " · ".join(meta_parts),
+                                "links": p.get("links"),
+                                "sources": sources,
+                                "ai_scored": True,
+                                "confidence": float(p["confidence"]),
+                            }
+                            if key in imap:
+                                for src_name in sources:
+                                    if src_name not in imap[key]["sources"]:
+                                        imap[key]["sources"].append(src_name)
+                                if not imap[key].get("ai_scored"):
+                                    s_cur["duplicates_removed"] += 1
+                            else:
+                                imap[key] = entry
+                        if replaced_ai > len(fused_preds):
+                            s_cur["duplicates_removed"] += replaced_ai - len(fused_preds)
+                        s_cur["unique_count"] = len(imap)
+                        self._results_dirty.add(search_id)
+
         dur = round(time.time() - t0, 2)
         final_snap = None
         with self._lock:
@@ -818,6 +878,7 @@ class SearchAggregator:
             self._sorted_cache.pop(search_id, None)
             self._procs.pop(search_id, None)
             self._stop_flags.pop(search_id, None)
+            self._geo_raw.pop(search_id, None)
         self._emit_snapshot(search_id)
         if final_snap and self.on_complete is not None:
             try:
@@ -925,7 +986,12 @@ class SearchAggregator:
                     model_runtime=self.model_runtime,
                     stop_ev=stop_ev,
                 )
-                for loc in res.get("locations", []):
+                locs = res.get("locations", [])
+                with self._lock:
+                    bucket = self._geo_raw.get(search_id)
+                    if bucket is not None:
+                        bucket["geoclip"] = list(locs)
+                for loc in locs:
                     key = f"geo:{round(loc['lat'], 3)},{round(loc['lon'], 3)}"
                     val = loc.get("address") or f"{loc['lat']:.5f}, {loc['lon']:.5f}"
                     self._add_finding(search_id, spec.name, {"key": key, "value": val, "kind": f"AI {int(loc['confidence'] * 100)}%", "meta": f"{loc['lat']:.5f}, {loc['lon']:.5f}", "confidence": float(loc["confidence"]), "ai_scored": True, "links": loc.get("links")})
@@ -1063,6 +1129,10 @@ class SearchAggregator:
                 self._append_log(search_id, "osv5m", f"[warn] {rt_meta['warning']}")
             pred = pred_map.get(str(img))
             if pred and "lat" in pred and "lon" in pred:
+                with self._lock:
+                    bucket = self._geo_raw.get(search_id)
+                    if bucket is not None:
+                        bucket["osv5m"] = dict(pred)
                 lat, lon = float(pred["lat"]), float(pred["lon"])
                 links = map_links(lat, lon)
                 addr = reverse_geocode_offline(lat, lon, self.data_dir)
@@ -1095,10 +1165,11 @@ class SearchAggregator:
             if self.telegram is None:
                 raise RuntimeError("Telegram module not initialized.")
             st = self.telegram.get_status()
-            ready_ids = [p["id"] for p in (st.get("providers") or []) if p.get("ready")]
+            ready_ids = [p["id"] for p in (st.get("providers") or []) if p.get("ready") and p.get("is_api", True)]
             if not ready_ids:
-                raise RuntimeError("No Telegram connectors configured yet (open Telegram → BYOK & Models).")
+                raise RuntimeError("No Telegram API connectors configured yet (open Telegram → Connectors & AI).")
             mode_map = {
+                "tgscan": "messages",
                 "tgden": "lookup",
                 "tgstat": "channels_search",
                 "chatcrawler": "username_history",

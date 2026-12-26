@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="csrf-token" content="__CSRF_TOKEN__" />
-  <meta name="theme-color" content="#010409" />
+  <meta name="theme-color" content="#080d14" />
   <title>OSINT · Tools</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
@@ -13,6 +13,11 @@
     <header class="site-header" id="siteHeader">
       <div class="nav-inner">
         <button class="brand-logo" type="button" data-view-trigger="overview" title="OSINT">
+          <svg class="brand-mark" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path class="brand-mark-shield" d="M12 2l8 3.6v5.8c0 5.1-3.4 9.2-8 10.6-4.6-1.4-8-5.5-8-10.6V5.6L12 2z"></path>
+            <polyline class="brand-mark-prompt" points="8.5 10 11.2 12.2 8.5 14.4"></polyline>
+            <line class="brand-mark-prompt" x1="12.5" y1="14.4" x2="15.8" y2="14.4"></line>
+          </svg>
           <span class="kali-logo-box">OSINT</span>
         </button>
 
@@ -88,16 +93,23 @@
           <button class="footer-scope-pill" id="footerScopePill" type="button" title="Open Security &amp; Target Scope in Settings">Private IPs: Blocked</button>
         </div>
 
-        <label class="darkmode-switch" title="Switch Light / Dark theme">
-          <span class="dm-label">LIGHT</span>
-          <input type="checkbox" id="themeToggle" checked />
-          <span class="dm-track"><span class="dm-thumb"></span></span>
-          <span class="dm-label">DARK</span>
-        </label>
+        <div class="footer-controls">
+          <div class="font-scale-switch" role="group" aria-label="Font Size">
+            <button class="font-step-btn" id="fontDecBtn" type="button" title="Decrease font size" aria-label="Decrease font size">A-</button>
+            <button class="font-scale-val" id="fontResetBtn" type="button" title="Reset font size to 100%" aria-label="Reset font size to 100%" data-i18n-skip="1">100%</button>
+            <button class="font-step-btn" id="fontIncBtn" type="button" title="Increase font size" aria-label="Increase font size">A+</button>
+          </div>
+          <label class="darkmode-switch" title="Switch Light / Dark theme">
+            <span class="dm-label">LIGHT</span>
+            <input type="checkbox" id="themeToggle" checked />
+            <span class="dm-track"><span class="dm-thumb"></span></span>
+            <span class="dm-label">DARK</span>
+          </label>
+        </div>
       </div>
-      <div class="offsec-strip">
+      <div class="workbench-strip">
         <span>Inspired by kali.org design · Windows &amp; Linux · </span>
-        <button class="offsec-link-btn" id="stripLawfulBtn" type="button">Authorized &amp; Lawful Use Only</button>
+        <button class="strip-link-btn" id="stripLawfulBtn" type="button">Authorized &amp; Lawful Use Only</button>
         <span> · GPL-3.0 · AS IS · 127.0.0.1</span>
       </div>
     </footer>

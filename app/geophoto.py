@@ -629,14 +629,18 @@ else:
 if scene_env == 'indoor':
     green_foliage_pct = 0.0
     snow_ground_pct = 0.0
+    road_surface_pct = 0.0
     season_cue = 'unknown'
 else:
     fol_y = int(h * 0.25)
     gnd_y = int(h * 0.35)
+    road_y = int(h * 0.65)
     fol_mask = (h_deg[fol_y:, :] >= 65.0) & (h_deg[fol_y:, :] <= 165.0) & (sat[fol_y:, :] > 0.22) & (val[fol_y:, :] > 0.15) & (val[fol_y:, :] < 0.85)
     snow_mask = (val[gnd_y:, :] > 0.78) & (sat[gnd_y:, :] < 0.14) & (b_c[gnd_y:, :] >= r_c[gnd_y:, :] * 0.94)
+    road_mask = (sat[road_y:, :] < 0.16) & (val[road_y:, :] >= 0.14) & (val[road_y:, :] <= 0.68)
     green_foliage_pct = round(float(fol_mask.mean()) * 100.0, 1)
     snow_ground_pct = round(float(snow_mask.mean()) * 100.0, 1)
+    road_surface_pct = round(float(road_mask.mean()) * 100.0, 1)
     if snow_ground_pct >= 18.0 and green_foliage_pct < 6.0:
         season_cue = 'winter'
     elif green_foliage_pct >= 14.0:
@@ -702,6 +706,7 @@ print('__LIGHT_JSON__' + json.dumps({
     'sky_fraction_pct': round(sky_frac * 100.0, 1),
     'green_foliage_pct': green_foliage_pct,
     'snow_ground_pct': snow_ground_pct,
+    'road_surface_pct': road_surface_pct,
     'season_cue': season_cue,
     'elevation_range_deg': el_range,
     'detected_phase': phase,
@@ -961,153 +966,356 @@ def run_osv5m_batch(
     raise RuntimeError(f"OSV-5M batch returned no output marker: {detail}")
 
 
+_GEOCLIP_CALIBRATION_TEMP = 0.90
+_OSV5M_CALIBRATION_TEMP = 1.15
+_MAX_CALIBRATED_MASS = 0.96
+_FUSION_KERNEL_SIGMA_KM = 110.0
+_FUSION_KERNEL_CUTOFF_KM = 300.0
+_CENTROID_BLEND_MAX_KM = 25.0
+_OSV5M_TOP1_INJECT_MIN_KM = 100.0
+_AGREEMENT_TIER_RANK = {"exact_city": 3, "same_region": 2, "near_region": 1, "divergent": 0}
+
+
+def _calibrate_model_probs(raw_confs: list[float], temperature: float) -> list[float]:
+    """Temperature-scale a model's top-K probabilities while preserving a Cromwell ignorance floor."""
+    cleaned = [max(0.0, min(1.0, float(c))) for c in raw_confs]
+    total = sum(cleaned)
+    if total <= 0.0:
+        return [0.0] * len(cleaned)
+    mass = min(_MAX_CALIBRATED_MASS, min(1.0, total) ** temperature)
+    scaled = [(c ** (1.0 / temperature)) if c > 0.0 else 0.0 for c in cleaned]
+    denom = sum(scaled)
+    if denom <= 0.0:
+        return [0.0] * len(cleaned)
+    return [mass * (s / denom) for s in scaled]
+
+
+def _spatial_support_kernel(dist_km: float) -> float:
+    """Smooth Gaussian spatial kernel over Haversine distance with hard 300 km cutoff."""
+    if dist_km > _FUSION_KERNEL_CUTOFF_KM:
+        return 0.0
+    return math.exp(-0.5 * (dist_km / _FUSION_KERNEL_SIGMA_KM) ** 2)
+
+
+def _weighted_spherical_centroid(points: list[tuple[float, float, float]]) -> tuple[float, float]:
+    """Compute confidence-weighted centroid on the unit sphere (safe across ±180° and high latitudes)."""
+    sx = 0.0
+    sy = 0.0
+    sz = 0.0
+    for lat, lon, w in points:
+        if w <= 0.0:
+            continue
+        lat_r = math.radians(lat)
+        lon_r = math.radians(lon)
+        cos_lat = math.cos(lat_r)
+        sx += w * cos_lat * math.cos(lon_r)
+        sy += w * cos_lat * math.sin(lon_r)
+        sz += w * math.sin(lat_r)
+    norm = math.sqrt(sx * sx + sy * sy + sz * sz)
+    if norm <= 1e-12:
+        return (points[0][0], points[0][1])
+    return (
+        round(math.degrees(math.atan2(sz, math.hypot(sx, sy))), 6),
+        round(math.degrees(math.atan2(sy, sx)), 6),
+    )
+
+
+def _finite_float_or(raw: Any, default: float | None) -> float | None:
+    if isinstance(raw, bool) or raw is None:
+        return default
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return default
+    return val if math.isfinite(val) else default
+
+
+def _scene_fusion_reliabilities(lighting: dict[str, Any] | None) -> tuple[float, float, str]:
+    """Select (geoclip_reliability, osv5m_reliability, profile_name) from visual scene cues."""
+    if not isinstance(lighting, dict) or not lighting:
+        return (1.0, 1.0, "balanced")
+    env = str(lighting.get("scene_environment") or "").strip().lower()
+    phase = str(lighting.get("detected_phase") or "").strip().lower()
+    sky_pct = _finite_float_or(lighting.get("sky_fraction_pct"), 0.0) or 0.0
+    road_pct = _finite_float_or(lighting.get("road_surface_pct"), None)
+    if env == "indoor" or phase in ("indoor", "indoor_dim"):
+        return (1.0, 0.45, "indoor")
+    if phase == "night":
+        return (1.0, 0.72, "night")
+    if env == "outdoor" and road_pct is not None and road_pct >= 18.0 and sky_pct >= 10.0:
+        return (0.75, 1.0, "street_outdoor")
+    if env == "outdoor":
+        return (0.90, 1.0, "outdoor")
+    return (1.0, 1.0, "balanced")
+
+
+def _dempster_mixture_score(
+    s_geo: float,
+    c_geo_far: float,
+    rel_geo: float,
+    s_osv: float,
+    c_osv_far: float,
+    rel_osv: float,
+) -> float:
+    """Symmetric discounted Dempster-style combination with damped conflict normalization."""
+    ag = min(1.0, max(0.0, rel_geo * s_geo))
+    cg = min(max(0.0, 1.0 - ag), max(0.0, rel_geo * c_geo_far))
+    ug = max(0.0, 1.0 - ag - cg)
+    ao = min(1.0, max(0.0, rel_osv * s_osv))
+    co = min(max(0.0, 1.0 - ao), max(0.0, rel_osv * c_osv_far))
+    uo = max(0.0, 1.0 - ao - co)
+    num = ag * ao + ag * uo + ug * ao
+    if num <= 0.0:
+        return 0.0
+    conflict = ag * co + cg * ao
+    val = num / max(1e-6, 1.0 - 0.5 * conflict)
+    return round(min(0.98, max(0.01, val)), 4)
+
+
 def fuse_geoclip_and_osv5m(
     geoclip_preds: list[dict[str, Any]],
     osv5m_pred: dict[str, Any] | None,
     *,
     data_dir: Path | None = None,
+    lighting: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Combine GeoCLIP Top-5 hypotheses with OSV-5M MIT Top-5 probabilistic street-level predictions."""
-    fused: list[dict[str, Any]] = []
+    """Combine GeoCLIP Top-5 and OSV-5M MIT Top-5 via calibrated mixture scoring and centroid blending."""
+    geo_items: list[dict[str, float]] = []
     for p in geoclip_preds or []:
         if not isinstance(p, dict) or "lat" not in p or "lon" not in p:
             continue
         coords = _valid_coord(p["lat"], p["lon"])
         if coords is None:
             continue
-        lat, lon = coords
-        base_conf = round(_valid_conf(p.get("confidence"), 0.0), 4)
-        fused.append({
-            "lat": lat,
-            "lon": lon,
-            "base_confidence": base_conf,
-            "confidence": base_conf,
-            "probability_pct": int(round(base_conf * 100)),
-            "address": reverse_geocode_offline(lat, lon, data_dir),
-            "source": "GeoCLIP (MIT)",
-            "osv5m_distance_km": None,
-            "osv5m_agreement": "unavailable",
-            "links": rich_map_links(lat, lon),
+        geo_items.append({
+            "lat": coords[0],
+            "lon": coords[1],
+            "raw_conf": _valid_conf(p.get("confidence"), 0.0),
         })
 
-    if not isinstance(osv5m_pred, dict):
-        fused.sort(key=lambda x: -float(x["confidence"]))
-        for idx, c in enumerate(fused, start=1):
+    def _geoclip_only_result() -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        solo: list[dict[str, Any]] = []
+        for g in geo_items:
+            base_conf = round(g["raw_conf"], 4)
+            solo.append({
+                "lat": g["lat"],
+                "lon": g["lon"],
+                "base_confidence": base_conf,
+                "confidence": base_conf,
+                "probability_pct": int(round(base_conf * 100)),
+                "address": reverse_geocode_offline(g["lat"], g["lon"], data_dir),
+                "source": "GeoCLIP (MIT)",
+                "osv5m_distance_km": None,
+                "osv5m_agreement": "unavailable",
+                "centroid_blended": False,
+                "links": rich_map_links(g["lat"], g["lon"]),
+            })
+        solo.sort(key=lambda x: -float(x["confidence"]))
+        for idx, c in enumerate(solo, start=1):
             c["rank"] = idx
-        return fused, {"status": "not_run", "best_agreement": "unavailable", "min_distance_km": None, "boost_applied_pp": 0}
+        return solo, {"status": "not_run", "best_agreement": "unavailable", "min_distance_km": None, "boost_applied_pp": 0}
+
+    if not isinstance(osv5m_pred, dict):
+        return _geoclip_only_result()
 
     raw_topk = osv5m_pred.get("top_k")
-    osv_candidates: list[dict[str, float]] = []
+    osv_items: list[dict[str, float]] = []
     if isinstance(raw_topk, list) and raw_topk:
         for entry in raw_topk[:5]:
             if isinstance(entry, dict) and "lat" in entry and "lon" in entry:
                 coords = _valid_coord(entry["lat"], entry["lon"])
                 if coords is None:
                     continue
-                osv_candidates.append({
+                osv_items.append({
                     "lat": coords[0],
                     "lon": coords[1],
-                    "confidence": _valid_conf(entry.get("confidence"), 0.2),
+                    "raw_conf": _valid_conf(entry.get("confidence"), 0.2),
                 })
-    if not osv_candidates and "lat" in osv5m_pred and "lon" in osv5m_pred:
+    if not osv_items and "lat" in osv5m_pred and "lon" in osv5m_pred:
         coords = _valid_coord(osv5m_pred["lat"], osv5m_pred["lon"])
         if coords is not None:
-            osv_candidates = [{
+            osv_items = [{
                 "lat": coords[0],
                 "lon": coords[1],
-                "confidence": _valid_conf(osv5m_pred.get("confidence"), 0.5),
+                "raw_conf": _valid_conf(osv5m_pred.get("confidence"), 0.5),
             }]
-    if not osv_candidates:
-        fused.sort(key=lambda x: -float(x["confidence"]))
-        for idx, c in enumerate(fused, start=1):
-            c["rank"] = idx
-        return fused, {"status": "not_run", "best_agreement": "unavailable", "min_distance_km": None, "boost_applied_pp": 0}
+    if not osv_items:
+        return _geoclip_only_result()
 
-    olat, olon = osv_candidates[0]["lat"], osv_candidates[0]["lon"]
+    geo_cal = _calibrate_model_probs([g["raw_conf"] for g in geo_items], _GEOCLIP_CALIBRATION_TEMP)
+    for g, cp in zip(geo_items, geo_cal, strict=True):
+        g["cal_prob"] = cp
+    osv_cal = _calibrate_model_probs([o["raw_conf"] for o in osv_items], _OSV5M_CALIBRATION_TEMP)
+    for o, cp in zip(osv_items, osv_cal, strict=True):
+        o["cal_prob"] = cp
+    rel_geo, rel_osv, scene_profile = _scene_fusion_reliabilities(lighting)
+
+    union_entries: list[dict[str, Any]] = []
+    absorbed_osv: set[int] = set()
+    centroids_blended = 0
+    osv1_owner_entry: dict[str, Any] | None = None
+
+    for g in geo_items:
+        dists: list[tuple[int, dict[str, float], float]] = []
+        min_d: float | None = None
+        for j, o in enumerate(osv_items):
+            d = haversine_km(g["lat"], g["lon"], o["lat"], o["lon"])
+            dists.append((j, o, d))
+            if min_d is None or d < min_d:
+                min_d = d
+        min_d_val = min_d if min_d is not None else 0.0
+        if min_d_val <= 25.0:
+            ag = "exact_city"
+        elif min_d_val <= 100.0:
+            ag = "same_region"
+        elif min_d_val <= _FUSION_KERNEL_CUTOFF_KM:
+            ag = "near_region"
+        else:
+            ag = "divergent"
+
+        near_osv = [(j, o, d) for j, o, d in dists if d <= _CENTROID_BLEND_MAX_KM]
+        if near_osv:
+            blend_pts = [(g["lat"], g["lon"], rel_geo * max(g["cal_prob"], 1e-4))]
+            for j, o, d in near_osv:
+                absorbed_osv.add(j)
+                blend_pts.append((o["lat"], o["lon"], rel_osv * max(o["cal_prob"], 1e-4) * _spatial_support_kernel(d)))
+            xlat, xlon = _weighted_spherical_centroid(blend_pts)
+            centroid_blended = True
+            centroids_blended += 1
+        else:
+            xlat, xlon = g["lat"], g["lon"]
+            centroid_blended = False
+
+        base_conf = round(g["raw_conf"], 4)
+        cand: dict[str, Any] = {
+            "lat": xlat,
+            "lon": xlon,
+            "base_confidence": base_conf,
+            "osv5m_distance_km": round(min_d_val, 1),
+            "osv5m_agreement": ag,
+            "centroid_blended": centroid_blended,
+            "_origin": "geoclip",
+        }
+        if osv1_owner_entry is None and any(j == 0 for j, _, _ in near_osv):
+            osv1_owner_entry = cand
+        union_entries.append(cand)
+
+    for j, o in enumerate(osv_items):
+        if j in absorbed_osv:
+            continue
+        min_geo_d = min((haversine_km(o["lat"], o["lon"], g["lat"], g["lon"]) for g in geo_items), default=None)
+        cand = {
+            "lat": o["lat"],
+            "lon": o["lon"],
+            "base_confidence": round(o["raw_conf"], 4),
+            "osv5m_distance_km": 0.0,
+            "osv5m_agreement": "backup",
+            "geoclip_distance_km": round(min_geo_d, 1) if min_geo_d is not None else None,
+            "centroid_blended": False,
+            "_origin": "osv5m",
+            "_osv_idx": j,
+        }
+        if j == 0:
+            osv1_owner_entry = cand
+        union_entries.append(cand)
+
     best_dist: float | None = None
     best_ag = "divergent"
     max_boost = 0.0
     matched_any = False
 
-    for c in fused:
-        best_c_dist: float | None = None
-        best_c_boost = 0.0
-        best_c_ag = "divergent"
-        for oc in osv_candidates:
-            d = round(haversine_km(c["lat"], c["lon"], oc["lat"], oc["lon"]), 1)
-            if best_c_dist is None or d < best_c_dist:
-                best_c_dist = d
-            if d <= 25.0:
-                spatial, ag = 1.0, "exact_city"
-            elif d <= 100.0:
-                spatial, ag = 0.7, "same_region"
-            elif d <= 300.0:
-                spatial, ag = 0.38, "near_region"
+    for entry in union_entries:
+        xlat, xlon = float(entry["lat"]), float(entry["lon"])
+        s_geo = 0.0
+        c_geo_far = 0.0
+        for g in geo_items:
+            d = haversine_km(xlat, xlon, g["lat"], g["lon"])
+            k = _spatial_support_kernel(d)
+            if k > 0.0:
+                s_geo += g["cal_prob"] * k
             else:
-                spatial, ag = 0.0, "divergent"
-            if spatial > 0.0:
-                boost = round(min(0.24, spatial * (0.08 + 0.16 * min(1.0, oc["confidence"] * 2.5))), 4)
-                if boost > best_c_boost:
-                    best_c_boost = boost
-                    best_c_ag = ag
-        c["osv5m_distance_km"] = best_c_dist
-        c["osv5m_agreement"] = best_c_ag
-        if best_dist is None or (best_c_dist is not None and best_c_dist < best_dist):
-            best_dist = best_c_dist
-        if best_c_boost > 0:
-            matched_any = True
-            new_conf = round(min(0.98, c["base_confidence"] + best_c_boost), 4)
-            actual_boost = round(max(0.0, new_conf - c["base_confidence"]), 4)
-            c["confidence"] = new_conf
-            c["probability_pct"] = int(round(new_conf * 100))
-            c["source"] = "GeoCLIP + OSV-5M (MIT)"
-            if actual_boost > max_boost or (actual_boost == max_boost and best_c_ag == "exact_city"):
-                max_boost = actual_boost
-                best_ag = best_c_ag
+                c_geo_far += g["cal_prob"]
+        s_geo = min(1.0, s_geo)
 
-    if not fused or not matched_any:
-        backup_conf = round(max(0.22, min(0.65, 0.30 + osv_candidates[0]["confidence"] * 0.45)), 4) if not fused else round(max(0.18, min(0.40, 0.18 + osv_candidates[0]["confidence"] * 0.3)), 4)
-        fused.append({
-            "lat": olat,
-            "lon": olon,
-            "base_confidence": backup_conf,
-            "confidence": backup_conf,
-            "probability_pct": int(round(backup_conf * 100)),
-            "address": reverse_geocode_offline(olat, olon, data_dir),
-            "source": "OSV-5M (MIT backup)",
-            "osv5m_distance_km": 0.0,
-            "osv5m_agreement": "backup",
-            "links": rich_map_links(olat, olon),
-        })
-        if len(osv_candidates) > 1:
-            c2 = osv_candidates[1]
-            if haversine_km(olat, olon, c2["lat"], c2["lon"]) > 50.0 and c2["confidence"] >= 0.08:
-                b2 = round(max(0.10, min(0.32, 0.10 + c2["confidence"] * 0.3)), 4)
-                fused.append({
-                    "lat": c2["lat"],
-                    "lon": c2["lon"],
-                    "base_confidence": b2,
-                    "confidence": b2,
-                    "probability_pct": int(round(b2 * 100)),
-                    "address": reverse_geocode_offline(c2["lat"], c2["lon"], data_dir),
-                    "source": "OSV-5M (MIT #2 backup)",
-                    "osv5m_distance_km": round(haversine_km(olat, olon, c2["lat"], c2["lon"]), 1),
-                    "osv5m_agreement": "backup",
-                    "links": rich_map_links(c2["lat"], c2["lon"]),
-                })
+        s_osv = 0.0
+        c_osv_far = 0.0
+        for o in osv_items:
+            d = haversine_km(xlat, xlon, o["lat"], o["lon"])
+            k = _spatial_support_kernel(d)
+            if k > 0.0:
+                s_osv += o["cal_prob"] * k
+            else:
+                c_osv_far += o["cal_prob"]
+        s_osv = min(1.0, s_osv)
 
-    fused.sort(key=lambda x: -float(x["confidence"]))
-    for idx, c in enumerate(fused, start=1):
-        c["rank"] = idx
+        conf = _dempster_mixture_score(s_geo, c_geo_far, rel_geo, s_osv, c_osv_far, rel_osv)
+        entry["confidence"] = conf
+        entry["probability_pct"] = int(round(conf * 100))
+        entry["geoclip_support"] = round(s_geo, 4)
+        entry["osv5m_support"] = round(s_osv, 4)
+        entry["address"] = reverse_geocode_offline(xlat, xlon, data_dir)
+        entry["links"] = rich_map_links(xlat, xlon)
 
+        if entry["_origin"] == "geoclip":
+            ag = str(entry["osv5m_agreement"])
+            d_km = float(entry["osv5m_distance_km"])
+            if best_dist is None or d_km < best_dist:
+                best_dist = d_km
+            if ag in ("exact_city", "same_region", "near_region"):
+                matched_any = True
+                entry["source"] = "GeoCLIP + OSV-5M (MIT)"
+                actual_boost = round(max(0.0, conf - float(entry["base_confidence"])), 4)
+                if actual_boost > max_boost:
+                    max_boost = actual_boost
+                if _AGREEMENT_TIER_RANK[ag] > _AGREEMENT_TIER_RANK[best_ag]:
+                    best_ag = ag
+            else:
+                entry["source"] = "GeoCLIP (MIT)"
+        else:
+            gd = entry.get("geoclip_distance_km")
+            if geo_items and gd is not None and float(gd) <= _FUSION_KERNEL_CUTOFF_KM:
+                entry["source"] = "OSV-5M + GeoCLIP (MIT)"
+            else:
+                entry["source"] = "OSV-5M (MIT weights)"
+
+    union_entries.sort(key=lambda x: (-float(x["confidence"]), -float(x["base_confidence"])))
+    max_out = max(5, len(geo_items))
+    selected = list(union_entries[:max_out])
+
+    top1_dist_km = (
+        haversine_km(geo_items[0]["lat"], geo_items[0]["lon"], osv_items[0]["lat"], osv_items[0]["lon"])
+        if geo_items
+        else None
+    )
+    must_keep_osv1 = top1_dist_km is None or top1_dist_km > _OSV5M_TOP1_INJECT_MIN_KM or not matched_any
+    if must_keep_osv1 and osv1_owner_entry is not None and not any(x is osv1_owner_entry for x in selected):
+        selected.append(osv1_owner_entry)
+
+    osv5m_top1_injected = bool(
+        osv1_owner_entry is not None
+        and any(x is osv1_owner_entry for x in selected)
+        and 0 not in absorbed_osv
+    )
+
+    fused: list[dict[str, Any]] = []
+    for idx, entry in enumerate(selected, start=1):
+        clean = {k: v for k, v in entry.items() if k not in ("_origin", "_osv_idx")}
+        clean["rank"] = idx
+        fused.append(clean)
+
+    olat, olon = osv_items[0]["lat"], osv_items[0]["lon"]
     return fused, {
         "status": "fused",
         "osv5m_lat": olat,
         "osv5m_lon": olon,
-        "osv5m_top_k_count": len(osv_candidates),
+        "osv5m_top_k_count": len(osv_items),
         "best_agreement": best_ag if matched_any else "divergent",
         "min_distance_km": best_dist,
         "boost_applied_pp": int(round(max_boost * 100)),
+        "scene_profile": scene_profile,
+        "model_weights": {"geoclip": round(rel_geo, 2), "osv5m": round(rel_osv, 2)},
+        "centroids_blended": centroids_blended,
+        "osv5m_top1_injected": osv5m_top1_injected,
     }
 
 
@@ -1218,13 +1426,16 @@ def compute_confidence_card(
         ag = osv5m_fusion.get("best_agreement", "divergent")
         dist_km = osv5m_fusion.get("min_distance_km")
         boost_pp = osv5m_fusion.get("boost_applied_pp", 0)
+        boost_tag = f", +{boost_pp} pp" if boost_pp > 0 else ""
+        blend_tag = ", centroid refined" if int(osv5m_fusion.get("centroids_blended") or 0) > 0 else ""
         if ag in ("exact_city", "same_region"):
-            factors.append({"label": "OSV-5M Region Fusion", "value": f"{ag.replace('_', ' ')} ({dist_km} km, +{boost_pp} pp)", "tone": "ok"})
+            factors.append({"label": "OSV-5M Region Fusion", "value": f"{ag.replace('_', ' ')} ({dist_km} km{boost_tag}{blend_tag})", "tone": "ok"})
         elif ag == "near_region":
-            factors.append({"label": "OSV-5M Region Fusion", "value": f"near region ({dist_km} km, +{boost_pp} pp)", "tone": "info"})
+            factors.append({"label": "OSV-5M Region Fusion", "value": f"near region ({dist_km} km{boost_tag})", "tone": "info"})
         else:
             score -= 6
-            factors.append({"label": "OSV-5M Region Fusion", "value": f"divergent ({dist_km} km — backup added)", "tone": "warn"})
+            dist_txt = f"{dist_km} km — " if dist_km is not None else ""
+            factors.append({"label": "OSV-5M Region Fusion", "value": f"divergent ({dist_txt}OSV-5M added)", "tone": "warn"})
     else:
         reason = (osv5m_fusion or {}).get("reason", "")
         if reason == "error" or (osv5m_fusion or {}).get("note"):
@@ -2033,6 +2244,7 @@ class GeoPhotoManager:
                     geoclip_map.get(str(path)) or [],
                     osv5m_map.get(str(path)),
                     data_dir=self.data_dir,
+                    lighting=lighting,
                 )
                 if osv_fusion.get("status") == "not_run":
                     if osv5m_note:

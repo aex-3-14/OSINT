@@ -181,7 +181,7 @@ export function renderHistoryView(host, ctx, animate = false) {
           state.cases.length
             ? h("select", {
                 class: "select",
-                style: "padding:3px 6px; width:auto; font-size:11px;",
+                style: "padding:3px 6px; width:auto; font-size:calc(11px * var(--font-scale));",
                 onChange: async (e) => {
                   const cid = e.target.value;
                   if (!cid) return;

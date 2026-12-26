@@ -8,6 +8,12 @@ import { openLawfulUseModal, updateFooterSecurity } from "/security_view.js";
 import { formatTimeAgo, h, safeUrl } from "/ui_helpers.js";
 import { applyLanguage, setLang, startAutoTranslator, syncLangButtons } from "/i18n.js";
 import {
+  FONT_SCALE_DEFAULT,
+  FONT_SCALE_KEY,
+  FONT_SCALE_MAX,
+  FONT_SCALE_MIN,
+  FONT_SCALE_STEP,
+  clampFontScale,
   keylessBadge,
   makeToolIconTile,
   queueTerminalAppend,
@@ -44,6 +50,8 @@ const state = {
   },
   scopeTestQuery: "",
   scopeTestResult: null,
+  keysVaultOpen: false,
+  keysVaultQuery: "",
   service: { running: false, url: "", port: 0, logs: [] },
   system: { os: "", arch: "", python_version: "", git_available: false, go_available: false, perl_available: false, exiftool_system: false, data_dir: "" },
   runs: [],
@@ -63,6 +71,7 @@ const state = {
   findLogToolId: "",
   findSourceFilter: "",
   uiMode: storageGet("osint-ui-mode", "basic") === "advanced" ? "advanced" : "basic",
+  fontScale: clampFontScale(storageGet(FONT_SCALE_KEY, String(FONT_SCALE_DEFAULT))),
   activeView: "overview",
   activeToolId: null,
   activeCategoryFilter: "all",
@@ -97,7 +106,7 @@ const state = {
   historyResults: null,
   findCaseId: "",
   toolCaseId: "",
-  telegramStatus: { providers: [], config: {}, ai_key_configured: false },
+  telegramStatus: { categories: [], providers: [], config: {}, ai_key_configured: false },
   telegramRuns: [],
   activeTelegramRunId: null,
   activeTelegramRun: null,
@@ -134,6 +143,9 @@ const els = {
   footerLawfulBtn: document.getElementById("footerLawfulBtn"),
   footerScopePill: document.getElementById("footerScopePill"),
   stripLawfulBtn: document.getElementById("stripLawfulBtn"),
+  fontDecBtn: document.getElementById("fontDecBtn"),
+  fontResetBtn: document.getElementById("fontResetBtn"),
+  fontIncBtn: document.getElementById("fontIncBtn"),
   toastStack: document.getElementById("toastStack"),
 };
 
@@ -407,6 +419,36 @@ function syncModeButtons() {
   });
 }
 
+function applyFontScale(pct) {
+  const next = clampFontScale(pct);
+  document.documentElement.style.setProperty("--font-scale", String(next / 100));
+  document.documentElement.setAttribute("data-font-scale", String(next));
+  if (els.fontResetBtn) {
+    els.fontResetBtn.textContent = `${next}%`;
+    els.fontResetBtn.disabled = next === FONT_SCALE_DEFAULT;
+  }
+  if (els.fontDecBtn) els.fontDecBtn.disabled = next <= FONT_SCALE_MIN;
+  if (els.fontIncBtn) els.fontIncBtn.disabled = next >= FONT_SCALE_MAX;
+  document.querySelectorAll("[data-font-preset]").forEach((btn) => {
+    const active = Number(btn.dataset.fontPreset) === next;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", active ? "true" : "false");
+  });
+  document.querySelectorAll("[data-font-slider]").forEach((input) => {
+    if (String(input.value) !== String(next)) input.value = String(next);
+  });
+  document.querySelectorAll("[data-font-readout]").forEach((el) => {
+    el.textContent = `${next}%`;
+  });
+}
+
+function setFontScale(pct) {
+  const next = clampFontScale(pct);
+  state.fontScale = next;
+  storageSet(FONT_SCALE_KEY, String(next));
+  applyFontScale(next);
+}
+
 function setUiMode(mode) {
   const next = mode === "advanced" ? "advanced" : "basic";
   if (state.uiMode === next) return;
@@ -622,6 +664,7 @@ function openResetModal() {
           localStorage.removeItem("osint-theme");
           localStorage.removeItem("osint-ui-mode");
           localStorage.removeItem("osint-lang");
+          localStorage.removeItem(FONT_SCALE_KEY);
         } catch {}
         modalLocked = false;
         closeConsentModal();
@@ -833,7 +876,7 @@ function renderPalette() {
   const base = [
     { label: "Find (All Tools)", iconNode: icon("search", 14), meta: "Deduplicated search", action: () => navigate("find") },
     { label: "Geo-Photo Studio", iconNode: icon("map", 14), meta: "Map, Sun, OCR, Batch", action: () => navigate("geophoto") },
-    { label: "Telegram OSINT", iconNode: icon("telegram", 14), meta: "ChatCrawler, Telemetry, tgden, TGStat", action: () => navigate("telegram") },
+    { label: "Telegram OSINT", iconNode: icon("telegram", 14), meta: "tgscan, Telegago, TGStat, Telemetry, tgden, ChatCrawler", action: () => navigate("telegram") },
     { label: "Cases & Graph", iconNode: icon("cases", 14), meta: "Investigations", action: () => navigate("cases") },
     { label: "Chains & Workflows", iconNode: icon("workflow", 14), meta: "Auto-pipelines", action: () => navigate("workflows") },
     { label: "Monitor & Cron", iconNode: icon("monitor", 14), meta: "Diff & alerts", action: () => navigate("monitor") },
@@ -987,7 +1030,7 @@ function toggleNotifPopover() {
     h("div", { class: "notif-pop-body" }, state.notifications.length
       ? state.notifications.slice(0, 15).map((n) => h("div", { class: `notif-item${n.read ? "" : " unread"} kind-${n.kind || "info"}` }, [
           h("div", { style: "display:flex; justify-content:space-between; gap:6px;" }, [
-            h("strong", { style: "font-size:12.5px; color:var(--text-dark);", text: n.title }),
+            h("strong", { style: "font-size:calc(12.5px * var(--font-scale)); color:var(--text-dark);", text: n.title }),
             h("span", { class: "field-help mono", text: formatTimeAgo(n.created_at) }),
           ]),
           h("div", { class: "field-help", text: n.message }),
@@ -1110,6 +1153,7 @@ const appCtx = {
   openResetModal,
   securityCtx,
   setUiMode,
+  setFontScale,
   scheduleBasicRefresh,
 };
 
@@ -1396,6 +1440,10 @@ function connectSSE() {
 /* ===== Event Wiring ===== */
 syncModeButtons();
 syncLangButtons();
+applyFontScale(state.fontScale);
+els.fontDecBtn?.addEventListener("click", () => setFontScale(state.fontScale - FONT_SCALE_STEP));
+els.fontIncBtn?.addEventListener("click", () => setFontScale(state.fontScale + FONT_SCALE_STEP));
+els.fontResetBtn?.addEventListener("click", () => setFontScale(FONT_SCALE_DEFAULT));
 els.modeSwitch?.querySelectorAll("[data-mode]").forEach((btn) => {
   btn.addEventListener("click", () => setUiMode(btn.dataset.mode));
 });

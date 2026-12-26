@@ -16,7 +16,7 @@ export function renderDownloadsView(host, ctx, animate = false) {
   container.appendChild(
     h("div", { class: "panel downloads-summary" }, [
       h("div", { style: "min-width: 200px; flex: 1;" }, [
-        h("div", { style: "display:flex; justify-content:space-between; font-size:12.5px; margin-bottom:6px;" }, [
+        h("div", { style: "display:flex; justify-content:space-between; font-size:calc(12.5px * var(--font-scale)); margin-bottom:6px;" }, [
           h("span", { style: "font-weight:600; color: var(--text-dark);", text: "Installed Tools" }),
           h("span", { class: "mono", style: "color: var(--text-muted);", text: `${ready}/${total} (${pct}%)` }),
         ]),

@@ -43,6 +43,8 @@ BUILTIN_SOURCE_URLS: dict[str, str] = {
     "osv5m": "https://huggingface.co/osv5m/baseline",
     "osv-5m (mit weights)": "https://huggingface.co/osv5m/baseline",
     "telegram": "https://github.com/JustJuice55/tgden-api",
+    "tgscan": "https://github.com/tgscan/tgscan",
+    "telegago": "https://cse.google.com/cse?cx=006368593537057042503:efxu7xprihg",
     "tgden": "https://github.com/JustJuice55/tgden-api",
     "tgstat": "https://api.tgstat.ru/docs/ru/start/intro.html",
     "chatcrawler": "https://chatcrawler.app",
@@ -204,13 +206,28 @@ def _build_name_lookup() -> dict[str, dict[str, str]]:
     }
     out["osv-5m (mit backup)"] = out["osv-5m (mit weights)"]
     out["osv5m"] = out["osv-5m (mit weights)"]
+    out["osv-5m + geoclip (mit)"] = out["osv-5m (mit weights)"]
     out["geoclip + osv-5m (mit)"] = out["geoclip (ai geo)"] if "geoclip (ai geo)" in out else out["osv-5m (mit weights)"]
     out["telegram"] = {
         "id": "telegram",
         "name": "Telegram",
         "repo_url": "https://github.com/JustJuice55/tgden-api",
         "homepage_url": "https://tgden.com",
-        "install_source": "tgden / TGStat / ChatCrawler / Telemetry",
+        "install_source": "tgscan / Telegago / TGStat / Telemetry / tgden / ChatCrawler",
+    }
+    out["tgscan"] = {
+        "id": "tgscan",
+        "name": "tgscan",
+        "repo_url": "https://github.com/tgscan/tgscan",
+        "homepage_url": "https://github.com/tgscan/tgscan",
+        "install_source": "GPL-3.0 self-hosted (tgscan/tgscan)",
+    }
+    out["telegago"] = {
+        "id": "telegago",
+        "name": "Telegago",
+        "repo_url": "https://cse.google.com/cse?cx=006368593537057042503:efxu7xprihg",
+        "homepage_url": "https://cse.google.com/cse?cx=006368593537057042503:efxu7xprihg",
+        "install_source": "Public Google CSE (zero scraping)",
     }
     out["tgden"] = {
         "id": "tgden",

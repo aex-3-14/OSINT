@@ -22,6 +22,25 @@ export function storageSet(key, value) {
   }
 }
 
+export const FONT_SCALE_KEY = "osint-font-scale";
+export const FONT_SCALE_MIN = 85;
+export const FONT_SCALE_MAX = 130;
+export const FONT_SCALE_STEP = 5;
+export const FONT_SCALE_DEFAULT = 100;
+export const FONT_SCALE_PRESETS = [
+  { value: 90, label: "S", title: "Compact" },
+  { value: 100, label: "M", title: "Standard" },
+  { value: 115, label: "L", title: "Large" },
+  { value: 125, label: "XL", title: "Extra Large" },
+];
+
+export function clampFontScale(raw) {
+  const num = Number(raw);
+  if (!Number.isFinite(num)) return FONT_SCALE_DEFAULT;
+  const snapped = Math.round(num / FONT_SCALE_STEP) * FONT_SCALE_STEP;
+  return Math.max(FONT_SCALE_MIN, Math.min(FONT_SCALE_MAX, snapped));
+}
+
 export function makeToolIconTile(toolId, category, size = "md") {
   const px = size === "lg" ? 21 : size === "sm" ? 12 : 14;
   const cls = `tool-icon-tile cat-${category || "domain_web"}${size === "md" ? "" : ` ${size}`}`;
@@ -98,8 +117,8 @@ export function checkGlyph() {
 }
 
 export function renderSubHero(title, subtitle, rightNode = null) {
-  return h("section", { class: "kali-subhero" }, [
-    h("div", { class: "kali-subhero-inner" }, [
+  return h("section", { class: "hub-subhero" }, [
+    h("div", { class: "hub-subhero-inner" }, [
       h("div", {}, [
         h("h2", { text: title }),
         subtitle ? h("p", { text: subtitle }) : null,

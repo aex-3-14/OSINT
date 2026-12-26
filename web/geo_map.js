@@ -263,7 +263,7 @@ export function createGeoMap(opts = {}) {
         h("span", { class: "badge", style: `background:${col}; color:#fff; border-color:${col};`, text: pt.badge || (pt.kind === "exif" ? "EXIF 100%" : `#${pt.rank || "?"} · ${pt.probability_pct ?? 0}%`) }),
         h("button", { class: "geomap-pop-close", type: "button", text: "×", onClick: () => popupHost.classList.add("hidden") }),
       ]),
-      pt.title ? h("div", { style: "font-weight:700; color:var(--text-dark); font-size:12.5px;", text: pt.title }) : null,
+      pt.title ? h("div", { style: "font-weight:700; color:var(--text-dark); font-size:calc(12.5px * var(--font-scale));", text: pt.title }) : null,
       h("div", { class: "mono field-help", text: `${latS}, ${lonS}${pt.dist_from_exif_km != null ? ` · ${pt.dist_from_exif_km} km from EXIF` : ""}` }),
       pt.address ? h("div", { class: "field-help", style: "margin-top:3px; line-height:1.35;", text: pt.address }) : null,
       h("div", { class: "links-inline-row", style: "margin-top:6px;" }, [

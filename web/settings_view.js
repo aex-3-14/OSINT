@@ -3,10 +3,17 @@ import { icon } from "/icons.js";
 import { openLawfulUseModal, renderSecurityPanel } from "/security_view.js";
 import { h, safeUrl } from "/ui_helpers.js";
 import { getLang, setLang } from "/i18n.js";
-import { renderSubHero } from "/app_helpers.js";
+import {
+  FONT_SCALE_DEFAULT,
+  FONT_SCALE_MAX,
+  FONT_SCALE_MIN,
+  FONT_SCALE_PRESETS,
+  FONT_SCALE_STEP,
+  renderSubHero,
+} from "/app_helpers.js";
 
 export function renderSettingsView(host, ctx, animate = false) {
-  const { state, api, toast, navigate, renderMain, setUiMode, loadSearchMeta, openClearModal, openResetModal, securityCtx } = ctx;
+  const { state, api, toast, navigate, renderMain, setUiMode, setFontScale, loadSearchMeta, openClearModal, openResetModal, securityCtx } = ctx;
   host.innerHTML = "";
   document.title = "Settings · OSINT";
   host.appendChild(renderSubHero("Settings & API Keys", "Startup behavior, local BYOK API key vault, and Windows/Linux diagnostics."));
@@ -93,6 +100,71 @@ export function renderSettingsView(host, ctx, animate = false) {
         }),
       ]),
     ]),
+    h("div", { class: "field" }, [
+      h("label", { text: "Font Size" }),
+      h("div", { class: "font-size-controls" }, [
+        h("div", { class: "mode-switch mode-switch-surface", role: "group", "aria-label": "Font Size" }, FONT_SCALE_PRESETS.map((p) =>
+          h("button", {
+            class: `mode-btn${Number(state.fontScale) === p.value ? " active" : ""}`,
+            type: "button",
+            "data-font-preset": String(p.value),
+            "aria-pressed": Number(state.fontScale) === p.value ? "true" : "false",
+            title: `${p.title} (${p.value}%)`,
+            text: p.label,
+            onClick: () => setFontScale(p.value),
+          }),
+        )),
+        h("div", { class: "font-slider-row" }, [
+          h("button", {
+            class: "btn btn-secondary btn-sm",
+            type: "button",
+            title: "Decrease font size",
+            "aria-label": "Decrease font size",
+            text: "A-",
+            disabled: Number(state.fontScale) <= FONT_SCALE_MIN,
+            onClick: () => {
+              setFontScale(state.fontScale - FONT_SCALE_STEP);
+              renderSettingsView(host, ctx);
+            },
+          }),
+          h("input", {
+            class: "font-range",
+            type: "range",
+            min: String(FONT_SCALE_MIN),
+            max: String(FONT_SCALE_MAX),
+            step: String(FONT_SCALE_STEP),
+            value: String(state.fontScale),
+            "data-font-slider": "1",
+            "aria-label": "Font Size",
+            onInput: (e) => setFontScale(e.target.value),
+          }),
+          h("button", {
+            class: "btn btn-secondary btn-sm",
+            type: "button",
+            title: "Increase font size",
+            "aria-label": "Increase font size",
+            text: "A+",
+            disabled: Number(state.fontScale) >= FONT_SCALE_MAX,
+            onClick: () => {
+              setFontScale(state.fontScale + FONT_SCALE_STEP);
+              renderSettingsView(host, ctx);
+            },
+          }),
+          h("span", { class: "badge badge-neutral mono", "data-font-readout": "1", "data-i18n-skip": "1", text: `${state.fontScale}%` }),
+          h("button", {
+            class: "btn btn-ghost btn-sm",
+            type: "button",
+            title: "Reset font size to 100%",
+            text: "Reset",
+            onClick: () => {
+              setFontScale(FONT_SCALE_DEFAULT);
+              renderSettingsView(host, ctx);
+            },
+          }),
+        ]),
+      ]),
+      h("div", { class: "field-help", text: "Scales all interface text across every page. Saved locally in this browser." }),
+    ]),
     h("label", { class: "switch-row", style: "margin-bottom: 12px;" }, [h("span", { text: "Auto-install missing core tools on launch" }), autoCb]),
     h("div", { class: "field" }, [h("label", { text: "Parallel downloads" }), concSelect]),
     h("div", { class: "field-help", text: "BYOK tools never auto-download — they always ask first." }),
@@ -102,7 +174,7 @@ export function renderSettingsView(host, ctx, animate = false) {
     h("div", { class: "panel-header" }, [h("h3", { class: "panel-title", text: "Environment" })]),
     h("div", { class: "field" }, [
       h("label", { text: "Tools Directory" }),
-      h("div", { class: "input mono", style: "color: var(--text-muted); font-size:11.5px; word-break:break-all;", text: state.system.data_dir }),
+      h("div", { class: "input mono", style: "color: var(--text-muted); font-size:calc(11.5px * var(--font-scale)); word-break:break-all;", text: state.system.data_dir }),
     ]),
     h("div", { class: "meta-row" }, [
       h("span", { class: "badge badge-neutral", text: `${state.system.os || "OS"} ${state.system.arch || ""}`.trim() }),
@@ -127,120 +199,230 @@ export function renderSettingsView(host, ctx, animate = false) {
       : null,
   ]);
 
-  // Grouped BYOK API Keys panel
-  const groups = new Map();
-  for (const k of state.keys) {
-    const g = k.group || "Other";
-    if (!groups.has(g)) groups.set(g, []);
-    groups.get(g).push(k);
+  // Folded, searchable BYOK API Keys Vault
+  const totalKeys = state.keys.length;
+  const configuredCount = state.keys.filter((k) => k.configured).length;
+  const vaultOpen = Boolean(state.keysVaultOpen);
+  const keysBody = h("div", { class: "keys-grid" });
+  const vaultContent = h("div", { class: `keys-vault-body${vaultOpen ? "" : " hidden"}` });
+  const toggleBtn = h("button", {
+    class: "btn btn-secondary btn-sm",
+    type: "button",
+    "aria-expanded": vaultOpen ? "true" : "false",
+    text: vaultOpen ? "Hide" : "Show",
+  });
+  const toggleIconWrap = h("span", { class: `vault-chevron${vaultOpen ? " open" : ""}` }, [icon("chevron", 15)]);
+  const titleToggle = h("button", {
+    class: "keys-vault-toggle",
+    type: "button",
+    "aria-expanded": vaultOpen ? "true" : "false",
+    "aria-label": "Toggle BYOK API Keys Vault",
+  }, [
+    toggleIconWrap,
+    icon("key", 16),
+    h("h3", { class: "panel-title", text: "BYOK API Keys Vault" }),
+  ]);
+  const countBadge = h("span", { class: "badge badge-ok", text: `${configuredCount} configured` });
+  const clearSearchBtn = h("button", {
+    class: `key-search-clear${state.keysVaultQuery ? "" : " hidden"}`,
+    type: "button",
+    title: "Clear search",
+    "aria-label": "Clear search",
+  }, [icon("x", 13)]);
+  const searchInput = h("input", {
+    class: "input key-search-input",
+    type: "text",
+    value: state.keysVaultQuery || "",
+    placeholder: "Find key…",
+    autocomplete: "off",
+    "aria-label": "Find key…",
+  });
+
+  function syncVaultVisibility() {
+    const open = Boolean(state.keysVaultOpen);
+    vaultHead.classList.toggle("is-collapsed", !open);
+    vaultContent.classList.toggle("hidden", !open);
+    toggleIconWrap.classList.toggle("open", open);
+    toggleBtn.textContent = open ? "Hide" : "Show";
+    toggleBtn.setAttribute("aria-expanded", open ? "true" : "false");
+    titleToggle.setAttribute("aria-expanded", open ? "true" : "false");
   }
 
-  const keysBody = h("div", { class: "keys-grid" });
-  for (const [groupName, items] of groups.entries()) {
-    keysBody.appendChild(h("div", { class: "key-group-title", text: groupName }));
-    for (const k of items) {
-      let revealed = false;
-      const inputEl = h("input", {
-        class: "input",
-        type: "password",
-        placeholder: k.configured ? `Saved (${k.hint}) — enter to replace` : `Paste ${k.env}…`,
-        autocomplete: "off",
-      });
-      const eyeBtn = h("button", {
-        class: "key-eye-btn",
-        type: "button",
-        title: "Show / Hide",
-        onClick: () => {
-          revealed = !revealed;
-          inputEl.type = revealed ? "text" : "password";
-          eyeBtn.innerHTML = "";
-          eyeBtn.appendChild(icon(revealed ? "eye-off" : "eye", 14));
-        },
-      }, [icon("eye", 14)]);
+  function renderKeyRows() {
+    keysBody.innerHTML = "";
+    const q = String(state.keysVaultQuery || "").trim().toLowerCase();
+    clearSearchBtn.classList.toggle("hidden", !q);
 
-      const saveBtn = h("button", {
-        class: "btn btn-primary btn-sm",
-        type: "button",
-        text: "Save",
-        onClick: async () => {
-          const val = inputEl.value.trim();
-          if (!val) {
-            toast("Enter a key value first, or click Clear.", "err");
-            return;
-          }
-          saveBtn.disabled = true;
-          try {
-            const res = await api("/api/keys", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ keys: { [k.env]: val } }),
-            });
-            state.keys = res.keys || [];
-            await loadSearchMeta();
-            toast(`Saved ${k.env} locally.`, "ok");
-            renderSettingsView(host, ctx);
-          } catch (err) {
-            toast(err.message, "err");
-          } finally {
-            saveBtn.disabled = false;
-          }
-        },
-      });
+    const groups = new Map();
+    let matchedCount = 0;
+    for (const k of state.keys) {
+      if (q) {
+        const hay = `${k.label || ""} ${k.env || ""} ${k.group || ""} ${k.note || ""}`.toLowerCase();
+        if (!hay.includes(q)) continue;
+      }
+      matchedCount += 1;
+      const g = k.group || "Other";
+      if (!groups.has(g)) groups.set(g, []);
+      groups.get(g).push(k);
+    }
 
-      const clearBtn = k.configured
-        ? h("button", {
-            class: "btn btn-danger btn-sm",
-            type: "button",
-            text: "Clear",
-            onClick: async () => {
-              try {
-                const res = await api(`/api/keys/${encodeURIComponent(k.env)}`, { method: "DELETE" });
-                state.keys = res.keys || [];
-                await loadSearchMeta();
-                toast(`Removed ${k.env}.`, "ok");
-                renderSettingsView(host, ctx);
-              } catch (err) {
-                toast(err.message, "err");
-              }
-            },
-          })
-        : null;
+    countBadge.textContent = q ? `${matchedCount}/${totalKeys}` : `${configuredCount} configured`;
 
+    if (!matchedCount) {
       keysBody.appendChild(
-        h("div", { class: "key-row" }, [
-          h("div", {}, [
-            h("div", { style: "display:flex; align-items:center; gap:6px; flex-wrap:wrap;" }, [
-              h("span", { style: "font-weight:600; color: var(--text-dark);", text: k.label }),
-              h("span", { class: k.configured ? "badge badge-ok" : "badge badge-neutral", text: k.configured ? k.hint : "Not set" }),
-            ]),
-            h("div", { class: "field-help" }, [
-              h("span", { class: "mono", text: k.env }),
-              " · ",
-              safeUrl(k.url) ? h("a", { href: safeUrl(k.url), target: "_blank", rel: "noopener noreferrer", text: "Get key" }) : null,
-            ]),
-            h("div", { class: "field-help", text: k.note }),
-          ]),
-          h("div", { class: "key-input-wrap" }, [inputEl, eyeBtn]),
-          h("div", { style: "display:flex; gap:6px; flex-wrap:nowrap;" }, [saveBtn, clearBtn]),
+        h("div", { class: "keys-empty" }, [
+          h("span", { class: "field-help", text: "No API keys match your search." }),
+          h("button", {
+            class: "btn btn-secondary btn-sm",
+            type: "button",
+            text: "Clear filter",
+            onClick: () => {
+              state.keysVaultQuery = "";
+              searchInput.value = "";
+              renderKeyRows();
+              searchInput.focus();
+            },
+          }),
         ]),
       );
+      return;
+    }
+
+    for (const [groupName, items] of groups.entries()) {
+      keysBody.appendChild(h("div", { class: "key-group-title", text: groupName }));
+      for (const k of items) {
+        let revealed = false;
+        const inputEl = h("input", {
+          class: "input",
+          type: "password",
+          placeholder: k.configured ? `Saved (${k.hint}) — enter to replace` : `Paste ${k.env}…`,
+          autocomplete: "off",
+        });
+        const eyeBtn = h("button", {
+          class: "key-eye-btn",
+          type: "button",
+          title: "Show / Hide",
+          onClick: () => {
+            revealed = !revealed;
+            inputEl.type = revealed ? "text" : "password";
+            eyeBtn.innerHTML = "";
+            eyeBtn.appendChild(icon(revealed ? "eye-off" : "eye", 14));
+          },
+        }, [icon("eye", 14)]);
+
+        const saveBtn = h("button", {
+          class: "btn btn-primary btn-sm",
+          type: "button",
+          text: "Save",
+          onClick: async () => {
+            const val = inputEl.value.trim();
+            if (!val) {
+              toast("Enter a key value first, or click Clear.", "err");
+              return;
+            }
+            saveBtn.disabled = true;
+            try {
+              const res = await api("/api/keys", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ keys: { [k.env]: val } }),
+              });
+              state.keys = res.keys || [];
+              await loadSearchMeta();
+              toast(`Saved ${k.env} locally.`, "ok");
+              renderSettingsView(host, ctx);
+            } catch (err) {
+              toast(err.message, "err");
+            } finally {
+              saveBtn.disabled = false;
+            }
+          },
+        });
+
+        const clearBtn = k.configured
+          ? h("button", {
+              class: "btn btn-danger btn-sm",
+              type: "button",
+              text: "Clear",
+              onClick: async () => {
+                try {
+                  const res = await api(`/api/keys/${encodeURIComponent(k.env)}`, { method: "DELETE" });
+                  state.keys = res.keys || [];
+                  await loadSearchMeta();
+                  toast(`Removed ${k.env}.`, "ok");
+                  renderSettingsView(host, ctx);
+                } catch (err) {
+                  toast(err.message, "err");
+                }
+              },
+            })
+          : null;
+
+        keysBody.appendChild(
+          h("div", { class: "key-row" }, [
+            h("div", {}, [
+              h("div", { style: "display:flex; align-items:center; gap:6px; flex-wrap:wrap;" }, [
+                h("span", { style: "font-weight:600; color: var(--text-dark);", text: k.label }),
+                h("span", { class: k.configured ? "badge badge-ok" : "badge badge-neutral", text: k.configured ? k.hint : "Not set" }),
+              ]),
+              h("div", { class: "field-help" }, [
+                h("span", { class: "mono", text: k.env }),
+                " · ",
+                safeUrl(k.url) ? h("a", { href: safeUrl(k.url), target: "_blank", rel: "noopener noreferrer", text: "Get key" }) : null,
+              ]),
+              h("div", { class: "field-help", text: k.note }),
+            ]),
+            h("div", { class: "key-input-wrap" }, [inputEl, eyeBtn]),
+            h("div", { style: "display:flex; gap:6px; flex-wrap:nowrap;" }, [saveBtn, clearBtn]),
+          ]),
+        );
+      }
     }
   }
 
-  const keysPanel = h("div", { class: "panel", style: "grid-column: 1 / -1;" }, [
-    h("div", { class: "panel-header" }, [
-      h("div", { style: "display:flex; align-items:center; gap:8px;" }, [
-        icon("key", 16),
-        h("h3", { class: "panel-title", text: "BYOK API Keys Vault" }),
-      ]),
-      h("span", { class: "badge badge-ok", text: `${state.keys.filter((k) => k.configured).length} configured` }),
-    ]),
+  const onToggleVault = () => {
+    state.keysVaultOpen = !state.keysVaultOpen;
+    syncVaultVisibility();
+  };
+  titleToggle.addEventListener("click", onToggleVault);
+  toggleBtn.addEventListener("click", onToggleVault);
+  searchInput.addEventListener("input", (e) => {
+    state.keysVaultQuery = e.target.value;
+    if (state.keysVaultQuery.trim() && !state.keysVaultOpen) {
+      state.keysVaultOpen = true;
+      syncVaultVisibility();
+    }
+    renderKeyRows();
+  });
+  clearSearchBtn.addEventListener("click", () => {
+    state.keysVaultQuery = "";
+    searchInput.value = "";
+    renderKeyRows();
+    searchInput.focus();
+  });
+
+  renderKeyRows();
+  vaultContent.appendChild(
     h("p", {
       class: "field-help",
       style: "margin:0 0 12px; line-height:1.5;",
       text: "Stored only on this computer in data/api_keys.json (gitignored, 0600 on Linux). Plaintext values are never returned to the browser and are redacted from logs.",
     }),
-    keysBody,
+  );
+  vaultContent.appendChild(keysBody);
+
+  const vaultHead = h("div", { class: `panel-header keys-vault-head${vaultOpen ? "" : " is-collapsed"}` }, [
+    titleToggle,
+    h("div", { class: "keys-vault-actions" }, [
+      countBadge,
+      h("div", { class: "key-search-wrap" }, [icon("search", 13), searchInput, clearSearchBtn]),
+      toggleBtn,
+    ]),
+  ]);
+
+  const keysPanel = h("div", { class: "panel keys-vault-panel", style: "grid-column: 1 / -1;" }, [
+    vaultHead,
+    vaultContent,
   ]);
 
   const maintenancePanel = h("div", { class: "panel", style: "grid-column: 1 / -1;" }, [
