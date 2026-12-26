@@ -88,7 +88,25 @@ export function renderDownloadsView(host, ctx, animate = false) {
         h("div", { style: "display:flex; align-items:center; gap:6px; flex-wrap:wrap;" }, [
           statusBadge(st),
           st === "installed" && tool.state?.verified
-            ? h("span", { class: "badge badge-ok", title: "Integrity verified", text: "Verified" })
+            ? (() => {
+                const src = tool.state?.checksum_source || "";
+                const labelMap = {
+                  pinned_sha256: "Pinned SHA-256",
+                  github_digest: "SHA-256",
+                  checksums_asset: "SHA-256",
+                  git_commit_sha: "Commit SHA",
+                  venv_module: "Verified",
+                  archive_crc: "CRC only",
+                };
+                const lbl = labelMap[src] || "Verified";
+                const cls = src === "archive_crc" ? "badge badge-warn" : "badge badge-ok";
+                const title = src === "archive_crc"
+                  ? "Archive structure and CRC verified; no upstream SHA-256 checksum available"
+                  : src
+                    ? `Integrity verified (${src})`
+                    : "Integrity verified";
+                return h("span", { class: cls, title, text: lbl });
+              })()
             : null,
         ]),
       ]),

@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import Any
 
 from .geolocate import _extract_exif_with_exiftool, _parse_jpeg_exif_gps, map_links
-from .installer import _http_get_bytes
+from .installer import GITHUB_DOWNLOAD_HOSTS, _http_get_bytes, _sha256_file, _venv_package_version_fast
 from .geophoto_ocr import (
     COUNTRY_TLDS,
     CURRENCY_HINTS,
@@ -77,6 +77,7 @@ from .offline_geo import (
 )
 from .platform_utils import (
     IS_WINDOWS,
+    build_sanitized_env,
     csv_safe_row,
     is_within,
     load_json_safe,
@@ -374,14 +375,11 @@ OCR_SOURCE_URLS = {
 
 
 def _offline_env() -> dict[str, str]:
-    env = dict(os.environ)
-    env["HF_HUB_OFFLINE"] = "1"
-    env["TRANSFORMERS_OFFLINE"] = "1"
-    env["NO_PROXY"] = "*"
-    env["no_proxy"] = "*"
-    for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
-        env[key] = ""
-    return env
+    return build_sanitized_env(
+        allow_network=False,
+        allow_gpu=True,
+        extra={"PYTHONUNBUFFERED": "1"},
+    )
 
 
 class _JobStoppedError(Exception):
@@ -563,7 +561,8 @@ import json, sys
 import numpy as np
 from PIL import Image
 
-img = Image.open(sys.argv[1]).convert('RGB')
+with Image.open(sys.argv[1]) as src_img:
+    img = src_img.convert('RGB')
 img.thumbnail((320, 320))
 arr = np.asarray(img, dtype=np.float32) / 255.0
 h, w, _ = arr.shape
@@ -795,6 +794,7 @@ def _fetch_verified_file(
     *,
     timeout: int = 60,
     max_bytes: int = 20 * 1024 * 1024,
+    allowed_hosts: tuple[str, ...] | None = None,
 ) -> None:
     """Download a pinned HTTPS file, verify SHA-256, and atomically write to target."""
     if target.exists():
@@ -804,7 +804,10 @@ def _fetch_verified_file(
         except OSError:
             pass
         target.unlink(missing_ok=True)
-    data = _http_get_bytes(url, timeout=timeout, max_bytes=max_bytes)
+    get_kw: dict[str, Any] = {"timeout": timeout, "max_bytes": max_bytes}
+    if allowed_hosts is not None:
+        get_kw["allowed_hosts"] = allowed_hosts
+    data = _http_get_bytes(url, **get_kw)
     actual = hashlib.sha256(data).hexdigest()
     if actual != expected_sha:
         raise RuntimeError(f"SHA-256 mismatch for {target.name}: got {actual}, expected {expected_sha}")
@@ -882,6 +885,25 @@ def run_geoclip_batch(
     raise RuntimeError(f"GeoCLIP batch returned no output marker: {detail}")
 
 
+def _verify_osv5m_integrity(weights_dir: Path) -> None:
+    manifest_path = weights_dir / "weights_integrity.json"
+    if not manifest_path.is_file():
+        return
+    manifest = load_json_safe(manifest_path, {})
+    if not isinstance(manifest, dict):
+        return
+    for fname in ("config.json", "pytorch_model.bin"):
+        want = str(manifest.get(fname) or "").strip().lower()
+        if not want or not re.match(r"^[0-9a-f]{64}\Z", want):
+            continue
+        fpath = weights_dir / fname
+        if not fpath.is_file():
+            raise RuntimeError(f"OSV-5M integrity check failed: missing {fname}. Reinstall OSV-5M weights.")
+        actual = _sha256_file(fpath)
+        if actual != want:
+            raise RuntimeError(f"OSV-5M integrity check failed: {fname} SHA-256 mismatch. Reinstall OSV-5M weights.")
+
+
 def run_osv5m_batch(
     image_paths: list[Path],
     py_exe: str,
@@ -898,6 +920,7 @@ def run_osv5m_batch(
     if not cfg_path.exists():
         return {}
     _check_osv5m_config_safe(cfg_path)
+    _verify_osv5m_integrity(weights_dir)
     repo_dir = weights_dir.parent / "repo"
     if not (repo_dir / "models" / "huggingface.py").exists():
         return {}
@@ -926,7 +949,8 @@ def run_osv5m_batch(
         "with torch.no_grad():\n"
         "    for p in paths:\n"
         "        try:\n"
-        "            img = Image.open(p).convert('RGB')\n"
+        "            with Image.open(p) as src_img:\n"
+        "                img = src_img.convert('RGB')\n"
         "            x = model.transform(img).unsqueeze(0)\n"
         "            if hasattr(model, 'predict_topk'):\n"
         "                gps_k, probs_k = model.predict_topk(x, top_k=5)\n"
@@ -1664,15 +1688,24 @@ class GeoPhotoManager:
                 venv_dir = self.data_dir / "tools" / "rapidocr" / "venv"
                 sub = "Scripts/python.exe" if IS_WINDOWS else "bin/python"
                 py_exe = venv_dir / sub
+                pip_env = build_sanitized_env(
+                    extra={"PIP_CACHE_DIR": str(self.data_dir / "cache" / "pip")},
+                    allow_network=True,
+                    for_installer=True,
+                )
                 if not py_exe.exists():
                     if not base_py:
                         raise RuntimeError("Python interpreter not found to create RapidOCR venv.")
                     venv_dir.parent.mkdir(parents=True, exist_ok=True)
-                    subprocess.run([base_py, "-m", "venv", str(venv_dir)], check=True, capture_output=True, text=True, timeout=120, **run_hidden_kwargs())
-                pip_env = os.environ.copy()
-                pip_env["PIP_CACHE_DIR"] = str(self.data_dir / "cache" / "pip")
-                pip_env["PIP_NO_INPUT"] = "1"
-                pip_env["PIP_DISABLE_PIP_VERSION_CHECK"] = "1"
+                    subprocess.run(
+                        [base_py, "-m", "venv", str(venv_dir)],
+                        check=True,
+                        capture_output=True,
+                        text=True,
+                        timeout=120,
+                        env=pip_env,
+                        **run_hidden_kwargs(),
+                    )
                 proc = subprocess.run(
                     [str(py_exe), "-m", "pip", "install", "--no-input", "--prefer-binary", RAPIDOCR_PACKAGE],
                     capture_output=True,
@@ -1740,20 +1773,33 @@ class GeoPhotoManager:
                 geo_py = geo_st.get("python") if geo_st.get("status") == "installed" else ""
                 if not geo_py or not Path(geo_py).exists():
                     raise RuntimeError("Install GeoCLIP venv first.")
+                geo_py_path = Path(geo_py)
+                geoclip_root = (self.data_dir / "tools" / "geoclip").resolve()
+                if geoclip_root.exists() and not is_within(geo_py_path.parent.parent, geoclip_root):
+                    raise RuntimeError("GeoCLIP Python path escapes its isolated tool directory.")
                 if self.model_runtime is not None:
                     # Verify NVIDIA hardware exists and release any open torch DLL locks on Windows.
                     backends = self.model_runtime.detect_backends(geoclip_py=geo_py, force=True)
                     if not (backends.get("nvidia") or {}).get("gpus"):
                         raise RuntimeError("No NVIDIA GPU detected via nvidia-smi.")
                     self.model_runtime.offload_now(reason="cuda_upgrade", include_ollama=False)
-                pip_env = os.environ.copy()
-                pip_env["PIP_CACHE_DIR"] = str(self.data_dir / "cache" / "pip")
-                pip_env["PIP_NO_INPUT"] = "1"
-                pip_env["PIP_DISABLE_PIP_VERSION_CHECK"] = "1"
+                torch_spec = "torch<3"
+                tv_spec = "torchvision<1"
+                cur_torch = _venv_package_version_fast(geo_py_path, "torch").split("+", 1)[0].strip()
+                cur_tv = _venv_package_version_fast(geo_py_path, "torchvision").split("+", 1)[0].strip()
+                if re.match(r"^\d+\.\d+(?:\.\d+)?\Z", cur_torch):
+                    torch_spec = f"torch=={cur_torch}"
+                if re.match(r"^\d+\.\d+(?:\.\d+)?\Z", cur_tv):
+                    tv_spec = f"torchvision=={cur_tv}"
+                pip_env = build_sanitized_env(
+                    extra={"PIP_CACHE_DIR": str(self.data_dir / "cache" / "pip")},
+                    allow_network=True,
+                    for_installer=True,
+                )
                 proc = subprocess.run(
                     [
                         geo_py, "-m", "pip", "install", "--no-input", "--upgrade", "--force-reinstall",
-                        "torch", "torchvision", "--index-url", CUDA_PYTORCH_INDEX,
+                        torch_spec, tv_spec, "--index-url", CUDA_PYTORCH_INDEX,
                     ],
                     capture_output=True,
                     text=True,
@@ -1818,6 +1864,7 @@ class GeoPhotoManager:
                     "    sys.exit(2)\n"
                     "print('__OK__')\n"
                 )
+                installer_env = build_sanitized_env(allow_network=True, for_installer=True)
                 proc_cfg = subprocess.run(
                     [geo_py, "-c", cfg_snippet, OSV5M_WEIGHTS_REPO, str(weights_dir)],
                     capture_output=True,
@@ -1825,6 +1872,7 @@ class GeoPhotoManager:
                     encoding="utf-8",
                     errors="replace",
                     timeout=180,
+                    env=installer_env,
                     **run_hidden_kwargs(),
                 )
                 if proc_cfg.returncode != 0 or "__OK__" not in proc_cfg.stdout:
@@ -1839,6 +1887,7 @@ class GeoPhotoManager:
                         OSV5M_QUADTREE_URL,
                         OSV5M_QUADTREE_SHA256,
                         timeout=60,
+                        allowed_hosts=GITHUB_DOWNLOAD_HOSTS,
                     )
                     f_lic = pool.submit(
                         _fetch_verified_file,
@@ -1846,6 +1895,7 @@ class GeoPhotoManager:
                         OSV5M_LICENSE_URL,
                         OSV5M_LICENSE_SHA256,
                         timeout=30,
+                        allowed_hosts=GITHUB_DOWNLOAD_HOSTS,
                     )
                     f_qt.result()
                     f_lic.result()
@@ -1874,11 +1924,22 @@ class GeoPhotoManager:
                     encoding="utf-8",
                     errors="replace",
                     timeout=900,
+                    env=installer_env,
                     **run_hidden_kwargs(),
                 )
                 if proc.returncode != 0 or "__OK__" not in proc.stdout:
                     msg = (proc.stdout + "\n" + proc.stderr).strip()[-400:]
                     raise RuntimeError(msg or f"Download failed with exit code {proc.returncode}.")
+                cfg_file = weights_dir / "config.json"
+                weights_file = weights_dir / "pytorch_model.bin"
+                if cfg_file.is_file() and weights_file.is_file():
+                    write_private_json(
+                        weights_dir / "weights_integrity.json",
+                        {
+                            "config.json": _sha256_file(cfg_file),
+                            "pytorch_model.bin": _sha256_file(weights_file),
+                        },
+                    )
                 st = {"status": "installed", "message": "OSV-5M MIT weights + wrapper + quadtree CSV ready (dataset excluded)."}
             except Exception as exc:
                 st = {"status": "failed", "message": str(exc)[:500]}
@@ -2108,6 +2169,8 @@ class GeoPhotoManager:
         fatal_error = ""
         try:
             exif_st = self.installer.get_status("exiftool")
+            if exif_st.get("status") == "installed" and hasattr(self.installer, "verify_before_run"):
+                exif_st = self.installer.verify_before_run("exiftool")
             exif_exe = exif_st.get("executable") if exif_st.get("status") == "installed" else ""
             geo_st = self.installer.get_status("geoclip")
             geo_py = geo_st.get("python") if geo_st.get("status") == "installed" else ""

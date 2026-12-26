@@ -22,10 +22,10 @@
 - **Zero bundled third-party code:** 28 core items (26 upstream tools auto-installed only after accepting the Lawful Use prompt + 2 built-in stdlib tools), 3 optional heavy media/AI engines, and 5 BYOK ask-before-download tools install into isolated directories under `data/tools/` using pinned upstream releases/commits.
 - **Unified Search (`Find`):** Parallel multi-tool fan-out across 7 goals (`Usernames & Profiles`, `Email Footprint`, `Phone Numbers`, `Subdomains`, `URLs & Endpoints`, `Domain / IP Intel`, `Locate Image`) with normalization, deduplication, cross-tool consensus scoring, and CSV/TXT/JSON export.
 - **Geo-Photo & Video Studio (`Geo`):** EXIF/GPS analysis, offline reverse geocoding (`offline_geo.py`), NOAA solar/shadow estimation (`geophoto_solar.py`), offline RapidOCR (`geophoto_ocr.py`), perceptual image deduplication (`image_dedup.py`), optional GeoCLIP with MIT weights, optional manual Smart VLM layer (disabled by default; excludes CC BY-NC / CC BY-SA models), and `yt-dlp` → `FFmpeg` → `faster-whisper` video pipeline.
-- **Telegram OSINT (`Telegram`):** 4 separate BYOK/hosted API connectors (`ChatCrawler`, `Telemetry`, `tgden` MCP, and `TGStat` official API) with optional AI synthesis.
+- **Telegram OSINT (`Telegram`):** 6-category architecture (`tgscan`, `Telegago`, `TGStat`, `Telemetry`, `tgden` MCP, and `ChatCrawler`) with optional AI synthesis.
 - **Cases & Correlation Graph (`Cases`):** Persistent investigations backed by SQLite WAL + FTS5, typed entity relationship graphs (`correlation.py`), and PDF (embedded Cyrillic TTF), HTML, Markdown, JSON, and CSV report exports.
 - **Automation & Monitoring (`Chains`, `Monitor`):** 5 built-in workflow presets plus custom visual chains (`workflows.py`), pure-stdlib cron scheduler with diff monitoring and notifications (`scheduler.py`).
-- **Security Defaults:** Strict `127.0.0.1` loopback binding, Host/Origin validation, per-session CSRF token, mandatory first-launch Lawful Use acceptance, private/loopback/link-local/reserved IP blocking by default, optional target allowlist, DNS-pinned outbound HTTP checks, and redacted BYOK key vault (`data/api_keys.json`, Windows DPAPI / POSIX `0600`).
+- **Security Defaults:** Strict `127.0.0.1` loopback binding, Host/Origin validation, per-session CSRF token, mandatory first-launch Lawful Use acceptance, private/loopback/link-local/reserved IP blocking by default, optional target allowlist, DNS-pinned outbound HTTP checks, and redacted BYOK key vault (`data/api_keys.json`, Windows DPAPI / POSIX `0600`, plus optional `scrypt` + HMAC-SHA256 password lock with auto-lock and rate limiting).
 - **Zero-Build UI:** 10 SPA views (`Find`, `Geo`, `Telegram`, `Cases`, `Chains`, `Monitor`, `Tools`, `Downloads`, `History`, `Settings`), Basic/Advanced output modes, Dark/Light themes, EN/RU runtime localization, `Ctrl+K` quick switcher, and zero external CDN dependencies.
 
 ## Architecture
@@ -103,14 +103,16 @@ All external tools keep their own upstream licenses and are downloaded at runtim
 | BYOK API Tools | Shodan CLI | MIT | PyPI (`shodan`) | Ask-before-download · `SHODAN_API_KEY` |
 | BYOK API Tools | GreyNoise CLI | MIT | PyPI (`greynoise`) | Ask-before-download · `GREYNOISE_API_KEY` |
 
-### Telegram Connectors (Separate API Integrations)
+### Telegram Connectors (6 Categories)
 
-| Provider | License | Key / Endpoint |
-| --- | --- | --- |
-| ChatCrawler | Proprietary (BYOK) | `CHATCRAWLER_API_KEY` + configured official endpoint |
-| Telemetry | Proprietary (BYOK) | `TELEMETRY_API_KEY` + configured official endpoint |
-| tgden | MIT client (`JustJuice55/tgden-api`) · Hosted MCP | Optional `TGDEN_API_KEY` (`https://tgden.com/api/mcp`) |
-| TGStat | Proprietary (BYOK · Official API) | `TGSTAT_API_KEY` (`https://api.tgstat.ru`) |
+| Category | Provider | License | Key / Endpoint |
+| --- | --- | --- | --- |
+| Search Engine | tgscan | GPL-3.0 (self-hosted) | Optional `TGSCAN_API_KEY` + self-hosted endpoint |
+| Channel Discovery | Telegago | Google CSE / dork launcher | Browser-only (zero scraping; no API key) |
+| Channel Analytics | TGStat | Proprietary (BYOK · Official API) | `TGSTAT_API_KEY` (`https://api.tgstat.ru`) |
+| Message Intelligence | Telemetry | Proprietary (BYOK) | `TELEMETRY_API_KEY` + configured official endpoint |
+| Group Discovery | tgden | MIT client (`JustJuice55/tgden-api`) · Hosted MCP | Optional `TGDEN_API_KEY` (`https://tgden.com/api/mcp`) |
+| Author Intelligence | ChatCrawler | Proprietary (BYOK) | `CHATCRAWLER_API_KEY` + configured official endpoint |
 
 ### Model License Exclusions
 
@@ -118,7 +120,14 @@ Geo-Photo Studio enforces explicit exclusions in `app/geophoto_vlm.py` and block
 
 ## Run
 
-Requires **Python 3.10+**.
+### Prerequisites
+
+- **Python 3.10+** (required; includes `pip` and `venv` on Windows/macOS).
+- **Git** (required to clone Git-based tools such as `Photon`, `theHarvester`, and `SpiderFoot`).
+- **Linux (`python3-venv`)** (Debian/Ubuntu: required for isolated per-tool virtual environments).
+- **Linux / macOS (`perl` or `libimage-exiftool-perl`)** (required to run ExifTool outside Windows).
+- **Internet access** (required to download upstream tools after accepting Lawful Use; optional `GITHUB_TOKEN` avoids GitHub API rate limits).
+- **Optional:** **Go** (required for `Assetfinder` and used as a fallback if a release archive is unavailable), **4+ GB free disk space** (for optional `OSV-5M` weights / heavy media tools), **`fonts-dejavu-core`** on Linux (for Cyrillic PDF exports), **Docker** (for container mode), and **BYOK API keys** (only for the 5 BYOK tools and paid Telegram/VLM APIs).
 
 **Windows:** double-click `start.bat`, or run:
 
@@ -134,9 +143,26 @@ chmod +x start.sh
 ```
 
 **CLI Flags:**
-- `--port 8787` — Preferred loopback bind port (always `127.0.0.1`).
+- `--host 127.0.0.1` — Bind address (default: `127.0.0.1`; `0.0.0.0` is intended only inside Docker when published strictly to host `127.0.0.1`).
+- `--port 8787` — Preferred loopback bind port (always `127.0.0.1` on the host).
 - `--no-browser` — Do not auto-open a browser tab.
 - `--no-auto-install` — Skip background installation of missing core tools on startup.
+
+### Run with Docker (Isolated Project Folder)
+
+The same `docker-compose.yml` and `Dockerfile` run on **Windows, Linux, and macOS** (multi-arch `linux/amd64` and `linux/arm64`). Only the project's `./data` directory is bind-mounted into the container (`read_only: true` root filesystem, non-root user, `cap_drop: [ALL]`, `no-new-privileges`, `pids_limit: 1024`, port published strictly to host `127.0.0.1`). All tool homes, caches, and temp files stay under `./data/` (`HOME`, `TMPDIR`, `XDG_*`, `PIP_CACHE_DIR`, `GOPATH`, `GOMODCACHE`, `GOCACHE`), so third-party tools cannot access the host computer outside the project folder.
+
+```sh
+docker compose up --build
+```
+
+Then open `http://127.0.0.1:8787/` in your browser. Stop with `Ctrl+C` or `docker compose down`.
+
+**Notes:**
+- **Linux host UID/GID:** Create `data/` first (`mkdir -p data`) so Docker does not create it owned by `root`. If your Linux user ID is not `1000`, pass `OSINT_UID=$(id -u) OSINT_GID=$(id -g) docker compose up --build`.
+- **Custom port:** Set `OSINT_PORT=8888` before running `docker compose up --build` (still published only on `127.0.0.1`).
+- **Native vs. Docker `data/`:** Do not reuse a `data/tools/` directory populated natively on Windows/macOS inside the Linux container (binaries and DPAPI keys are OS-specific). Use a clean `data/` directory when switching modes.
+- **SpiderFoot standalone Web UI:** Runs on container loopback `127.0.0.1:5001` and is not published to the host by default; SpiderFoot CLI remains available inside the container.
 
 ## Disclaimer & Limitation of Liability
 

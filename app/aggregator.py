@@ -11,7 +11,6 @@ import csv
 import io
 import json
 import logging
-import os
 import queue
 import re
 import sqlite3
@@ -27,7 +26,7 @@ from .builtin_recon import run_builtin_lookup
 from .geolocate import map_links, run_geoclip_predict, run_image_locator
 from .geophoto import detect_osv5m_status, fuse_geoclip_and_osv5m, reverse_geocode_offline, run_osv5m_batch
 from .installer import ToolManager
-from .platform_utils import csv_safe_row, load_json_safe, popen_kwargs, terminate_process_tree, write_private_json
+from .platform_utils import build_sanitized_env, csv_safe_row, load_json_safe, popen_kwargs, terminate_process_tree, write_private_json
 from .probability import extract_subdomains, get_source_info, sort_findings
 from .registry import DOMAIN_RE, EMAIL_RE, HOST_OR_URL_RE, PHONE_RE, USERNAME_RE, build_command, get_tool
 from .security import safe_get_json
@@ -258,7 +257,8 @@ def _extract_findings(goal_id: str, tool_id: str, line: str, target: str) -> lis
                         m_coord = re.search(r"\((-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)\)", raw_val)
                         if m_coord:
                             lat, lon = float(m_coord.group(1)), float(m_coord.group(2))
-                            entry["links"] = map_links(lat, lon)
+                            if -90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0:
+                                entry["links"] = map_links(lat, lon)
                     out.append(entry)
                 return out
             return out
@@ -493,7 +493,7 @@ class SearchAggregator:
             return {
                 "id": "telegram",
                 "name": f"Telegram ({len(ready_provs)}/{len(provs)})",
-                "status": "installed" if ready_provs else "installed",
+                "status": "installed",
                 "byok": True,
                 "needs_key": len(ready_provs) == 0,
                 "virtual": True,
@@ -732,7 +732,8 @@ class SearchAggregator:
             if spec.install_type != "builtin" and st != "installed":
                 tool_states[tid] = {"name": spec.name, "status": "skipped", "hits": 0, "reason": "Not installed", "repo_url": spec.repo_url}
             elif spec.byok_required and spec.byok_keys and not any(k in configured for k in spec.byok_keys):
-                tool_states[tid] = {"name": spec.name, "status": "skipped", "hits": 0, "reason": "API key not set", "repo_url": spec.repo_url}
+                reason = "Vault locked" if (self.key_store is not None and hasattr(self.key_store, "is_locked") and self.key_store.is_locked()) else "API key not set"
+                tool_states[tid] = {"name": spec.name, "status": "skipped", "hits": 0, "reason": reason, "repo_url": spec.repo_url}
             else:
                 tool_states[tid] = {"name": spec.name, "status": "queued", "hits": 0, "repo_url": spec.repo_url}
                 runnable.append(tid)
@@ -966,7 +967,8 @@ class SearchAggregator:
 
             if tid == "image-locator":
                 img = self.upload_resolver(file_id)
-                res = run_image_locator(img, self.installer.get_status("exiftool"), lambda ln: self._append_log(search_id, tid, ln))
+                exif_st = self.installer.verify_before_run("exiftool") if hasattr(self.installer, "verify_before_run") else self.installer.get_status("exiftool")
+                res = run_image_locator(img, exif_st, lambda ln: self._append_log(search_id, tid, ln))
                 for loc in res.get("locations", []):
                     key = f"geo:{round(loc['lat'], 3)},{round(loc['lon'], 3)}"
                     val = loc.get("address") or f"{loc['lat']:.5f}, {loc['lon']:.5f}"
@@ -978,9 +980,10 @@ class SearchAggregator:
 
             if tid == "geoclip":
                 img = self.upload_resolver(file_id)
+                geo_st = self.installer.verify_before_run("geoclip") if hasattr(self.installer, "verify_before_run") else self.installer.get_status("geoclip")
                 res = run_geoclip_predict(
                     img,
-                    self.installer.get_status("geoclip"),
+                    geo_st,
                     5,
                     lambda ln: self._append_log(search_id, tid, ln),
                     model_runtime=self.model_runtime,
@@ -1000,7 +1003,7 @@ class SearchAggregator:
                 self._emit_snapshot(search_id)
                 return
 
-            install_info = self.installer.get_status(tid)
+            install_info = self.installer.verify_before_run(tid) if hasattr(self.installer, "verify_before_run") else self.installer.get_status(tid)
             cmd, cwd = build_command(
                 spec,
                 params,
@@ -1011,14 +1014,12 @@ class SearchAggregator:
                 upload_resolver=self.upload_resolver,
             )
             self._append_log(search_id, tid, "$ " + " ".join(cmd))
-            env = os.environ.copy()
-            env["PYTHONUNBUFFERED"] = "1"
-            env["NO_COLOR"] = "1"
-            if self.key_store is not None and spec.byok_keys:
-                env.update(self.key_store.env_for_keys(spec.byok_keys))
+            env_keys = self.key_store.env_for_keys(spec.byok_keys) if (self.key_store is not None and spec.byok_keys) else None
+            env = build_sanitized_env(extra={"PYTHONUNBUFFERED": "1", "NO_COLOR": "1"}, inject_keys=env_keys, allow_network=True)
             proc = subprocess.Popen(
                 cmd,
                 cwd=str(cwd) if cwd else None,
+                stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
@@ -1185,7 +1186,7 @@ class SearchAggregator:
                 channel=username,
             )
             for pid, pst in (rec.get("provider_statuses") or {}).items():
-                self._append_log(search_id, "telegram", f"{pid}: {pst.get('status')} ({pst.get('hits', 0)} hits) {pst.get('error') or ''}".strip())
+                self._append_log(search_id, "telegram", f"{pid}: {pst.get('status')} ({pst.get('result_count', 0)} hits) {pst.get('error') or ''}".strip())
             for item in rec.get("results") or []:
                 if stop_ev.is_set():
                     break

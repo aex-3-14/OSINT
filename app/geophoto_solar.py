@@ -584,10 +584,16 @@ def prune_candidates_with_sun(
     kept: list[dict[str, Any]] = []
     pruned: list[dict[str, Any]] = []
     for c in candidates:
+        raw_lat, raw_lon = c.get("lat"), c.get("lon")
+        if isinstance(raw_lat, bool) or isinstance(raw_lon, bool) or raw_lat is None or raw_lon is None:
+            ev = {"status": "pruned", "elevation_deg": None, "reason": "Invalid candidate coordinates."}
+            c["solar_check"] = ev
+            pruned.append(c)
+            continue
         try:
-            clat = float(c["lat"])
-            clon = float(c["lon"])
-        except (KeyError, TypeError, ValueError):
+            clat = float(raw_lat)
+            clon = float(raw_lon)
+        except (TypeError, ValueError):
             ev = {"status": "pruned", "elevation_deg": None, "reason": "Invalid candidate coordinates."}
             c["solar_check"] = ev
             pruned.append(c)

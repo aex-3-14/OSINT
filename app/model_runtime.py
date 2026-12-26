@@ -19,7 +19,6 @@ from __future__ import annotations
 import http.client
 import json
 import logging
-import os
 import platform
 import queue
 import shutil
@@ -31,6 +30,7 @@ from collections.abc import Callable
 from typing import Any
 
 from .platform_utils import (
+    build_sanitized_env,
     load_json_safe,
     popen_kwargs,
     run_hidden_kwargs,
@@ -198,7 +198,8 @@ for raw_line in sys.stdin:
         with torch.no_grad():
             for p in paths:
                 try:
-                    img = Image.open(p).convert("RGB")
+                    with Image.open(p) as src_img:
+                        img = src_img.convert("RGB")
                     x = model.transform(img).unsqueeze(0)
                     if effective_device != "cpu":
                         x = x.to(effective_device)
@@ -301,14 +302,11 @@ def _now_iso() -> str:
 
 
 def _offline_runtime_env() -> dict[str, str]:
-    env = os.environ.copy()
-    env["HF_HUB_OFFLINE"] = "1"
-    env["TRANSFORMERS_OFFLINE"] = "1"
-    env["HF_DATASETS_OFFLINE"] = "1"
-    env["NO_PROXY"] = "*"
-    env["PYTHONUNBUFFERED"] = "1"
-    env["PYTHONIOENCODING"] = "utf-8"
-    return env
+    return build_sanitized_env(
+        allow_network=False,
+        allow_gpu=True,
+        extra={"PYTHONUNBUFFERED": "1"},
+    )
 
 
 def _probe_nvidia_smi() -> dict[str, Any]:
@@ -321,6 +319,7 @@ def _probe_nvidia_smi() -> dict[str, Any]:
             capture_output=True,
             text=True,
             timeout=3,
+            env=build_sanitized_env(allow_network=False, allow_gpu=True),
             **run_hidden_kwargs(),
         )
         if proc.returncode != 0 or not proc.stdout.strip():
@@ -349,7 +348,14 @@ def _probe_rocm_smi() -> bool:
     if not rocm_exe:
         return False
     try:
-        proc = subprocess.run([rocm_exe, "--showproductname"], capture_output=True, text=True, timeout=3, **run_hidden_kwargs())
+        proc = subprocess.run(
+            [rocm_exe, "--showproductname"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            env=build_sanitized_env(allow_network=False, allow_gpu=True),
+            **run_hidden_kwargs(),
+        )
         return proc.returncode == 0 and bool(proc.stdout.strip())
     except Exception:
         return False
@@ -379,6 +385,7 @@ def _probe_torch_venv(py_exe: str) -> dict[str, Any]:
             capture_output=True,
             text=True,
             timeout=25,
+            env=build_sanitized_env(allow_network=False, allow_gpu=True),
             **run_hidden_kwargs(),
         )
         for ln in (proc.stdout or "").splitlines():
@@ -404,6 +411,7 @@ def _probe_onnx_venv(py_exe: str) -> dict[str, Any]:
             capture_output=True,
             text=True,
             timeout=15,
+            env=build_sanitized_env(allow_network=False, allow_gpu=True),
             **run_hidden_kwargs(),
         )
         for ln in (proc.stdout or "").splitlines():
@@ -1055,7 +1063,7 @@ class ModelRuntimeManager:
         w = self._get_or_spawn(
             "geoclip",
             [py_exe, "-c", _GEOCLIP_WORKER_PY, req_dev],
-            env={**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"},
+            env=build_sanitized_env(allow_network=True, allow_gpu=True, extra={"PYTHONUNBUFFERED": "1"}),
             device_tag=req_dev,
             sig=sig,
             stop_ev=stop_ev,

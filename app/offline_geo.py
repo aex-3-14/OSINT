@@ -19,7 +19,7 @@ import zoneinfo
 from pathlib import Path
 from typing import Any
 
-from .installer import _http_get_bytes
+from .installer import GEONAMES_DOWNLOAD_HOSTS, _http_get_bytes
 
 logger = logging.getLogger(__name__)
 GEONAMES_CITIES500_URL = "https://download.geonames.org/export/dump/cities500.zip"
@@ -647,16 +647,29 @@ def install_geonames_cities500(data_dir: Path, *, timeout: float = 120.0) -> dic
         headers={"User-Agent": "OSINT-Local-GeoPhoto/1.0"},
         timeout=max(10, int(timeout)),
         max_bytes=_MAX_GEONAMES_ZIP_BYTES,
+        allowed_hosts=GEONAMES_DOWNLOAD_HOSTS,
     )
     if not raw_zip or not raw_zip.startswith(b"PK"):
         raise RuntimeError("Downloaded GeoNames archive is empty or not a valid ZIP file.")
     with zipfile.ZipFile(io.BytesIO(raw_zip)) as zf:
+        for zi in zf.infolist():
+            norm_name = zi.filename.replace("\\", "/")
+            if not norm_name or "\x00" in zi.filename or os.path.isabs(zi.filename) or norm_name.startswith("/"):
+                raise RuntimeError(f"Unsafe path inside GeoNames archive: {zi.filename}")
+            if ".." in [p for p in norm_name.split("/") if p not in ("", ".")]:
+                raise RuntimeError(f"Path traversal blocked inside GeoNames archive: {zi.filename}")
+            unix_mode = (zi.external_attr >> 16) & 0o170000
+            if unix_mode != 0 and unix_mode not in (0o100000, 0o040000):
+                raise RuntimeError(f"Refusing unsafe entry inside GeoNames archive: {zi.filename}")
+            if zi.compress_size == 0 and zi.file_size > 0:
+                raise RuntimeError(f"Suspicious compression metadata inside GeoNames archive: {zi.filename}")
+            if zi.file_size >= 1_048_576 and zi.compress_size > 0 and (zi.file_size / zi.compress_size) > 100:
+                raise RuntimeError(f"GeoNames archive entry exceeds 100:1 compression ratio: {zi.filename}")
         txt_info = next(
             (
                 zi for zi in zf.infolist()
                 if not zi.is_dir()
                 and Path(zi.filename.replace("\\", "/")).name == "cities500.txt"
-                and (((zi.external_attr >> 16) & 0o170000) != 0o120000)
             ),
             None,
         )
@@ -758,14 +771,21 @@ def _query_geonames_sqlite_with_tz(db_path: Path, lat: float, lon: float) -> tup
                     cached[1].close()
                 except Exception:
                     pass
+            new_conn: sqlite3.Connection | None = None
             try:
-                conn = sqlite3.connect(_sqlite_ro_uri(resolved), uri=True, check_same_thread=False, timeout=3.0)
-                cols = conn.execute("PRAGMA table_info(cities)").fetchall()
+                new_conn = sqlite3.connect(_sqlite_ro_uri(resolved), uri=True, check_same_thread=False, timeout=3.0)
+                cols = new_conn.execute("PRAGMA table_info(cities)").fetchall()
                 has_tz = any(str(c[1]).lower() == "timezone" for c in cols)
             except Exception:
+                if new_conn is not None:
+                    try:
+                        new_conn.close()
+                    except Exception:
+                        pass
                 _DB_CONN_CACHE.pop(key, None)
                 _DB_HAS_TZ_CACHE.pop(key, None)
                 return None
+            conn = new_conn
             _DB_CONN_CACHE[key] = (sig, conn)
             _DB_HAS_TZ_CACHE[key] = has_tz
 
@@ -777,12 +797,12 @@ def _query_geonames_sqlite_with_tz(db_path: Path, lat: float, lon: float) -> tup
             try:
                 if lon_min < -180.0 or lon_max > 180.0:
                     rows = conn.execute(
-                        f"SELECT {select_cols} FROM cities WHERE lat BETWEEN ? AND ? AND (lon >= ? OR lon <= ?)",
+                        f"SELECT {select_cols} FROM cities WHERE lat BETWEEN ? AND ? AND (lon >= ? OR lon <= ?)",  # nosec B608
                         (lat_min, lat_max, (lon_min + 360.0) if lon_min < -180.0 else lon_min, (lon_max - 360.0) if lon_max > 180.0 else lon_max),
                     ).fetchall()
                 else:
                     rows = conn.execute(
-                        f"SELECT {select_cols} FROM cities WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?",
+                        f"SELECT {select_cols} FROM cities WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?",  # nosec B608
                         (lat_min, lat_max, lon_min, lon_max),
                     ).fetchall()
             except Exception:

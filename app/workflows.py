@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import queue
 import re
 import sqlite3
@@ -20,7 +19,7 @@ from typing import Any
 
 from .builtin_recon import run_builtin_lookup
 from .installer import ToolManager
-from .platform_utils import load_json_safe, popen_kwargs, terminate_process_tree, write_private_json
+from .platform_utils import build_sanitized_env, load_json_safe, popen_kwargs, terminate_process_tree, write_private_json
 from .probability import (
     canonical_finding_key,
     extract_subdomains,
@@ -960,13 +959,21 @@ class WorkflowEngine:
                             self._emit_run(run_id)
                             continue
                         raise RuntimeError(f"{spec.name} is not installed.")
+                    if spec.install_type != "builtin" and hasattr(self.installer, "verify_before_run"):
+                        st_info = self.installer.verify_before_run(tid)
                     configured = self.key_store.configured_set() if self.key_store is not None else set()
                     if spec.byok_required and spec.byok_keys and not any(k in configured for k in spec.byok_keys):
-                        self._append_step_log(run_id, sid, f"[warn] {spec.name} requires BYOK key — skipping step.")
+                        vault_locked = bool(self.key_store is not None and hasattr(self.key_store, "is_locked") and self.key_store.is_locked())
+                        msg = (
+                            f"[warn] {spec.name} requires BYOK key, but API key vault is locked — skipping step."
+                            if vault_locked
+                            else f"[warn] {spec.name} requires BYOK key — skipping step."
+                        )
+                        self._append_step_log(run_id, sid, msg)
                         with self._lock:
                             st_rec = self._runs[run_id]["step_states"][sid]
                             st_rec["status"] = "skipped"
-                            st_rec["reason"] = "API key not set"
+                            st_rec["reason"] = "Vault locked" if vault_locked else "API key not set"
                             st_rec["duration_s"] = round(time.time() - st_t0, 2)
                         self._emit_run(run_id)
                         continue
@@ -978,11 +985,8 @@ class WorkflowEngine:
                     else:
                         batch_inputs = [inputs[0]] if tid not in ("dnsx", "httpx", "cdncheck") else inputs
 
-                    env = os.environ.copy()
-                    env["PYTHONUNBUFFERED"] = "1"
-                    env["NO_COLOR"] = "1"
-                    if self.key_store is not None and spec.byok_keys:
-                        env.update(self.key_store.env_for_keys(spec.byok_keys))
+                    env_keys = self.key_store.env_for_keys(spec.byok_keys) if (self.key_store is not None and spec.byok_keys) else None
+                    env = build_sanitized_env(extra={"PYTHONUNBUFFERED": "1", "NO_COLOR": "1"}, inject_keys=env_keys, allow_network=True)
 
                     rc_any_ok = False
                     last_rc = 0
@@ -1018,6 +1022,7 @@ class WorkflowEngine:
                             proc = subprocess.Popen(
                                 cmd,
                                 cwd=str(cwd) if cwd else None,
+                                stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT,
                                 text=True,

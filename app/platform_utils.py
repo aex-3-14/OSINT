@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import mimetypes
 import os
 import platform
 import shutil
@@ -75,7 +76,7 @@ def terminate_process_tree(proc: subprocess.Popen[Any], timeout: float = 3.0) ->
         if sys.platform == "win32":
             # Kill the whole process tree first; proc.terminate() only kills the parent and can orphan children.
             try:
-                subprocess.run(
+                subprocess.run(  # nosec B607
                     ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
                     capture_output=True,
                     timeout=5,
@@ -233,7 +234,7 @@ def find_best_python(prefer_older: bool = False) -> str:
                         if proc.returncode == 0 and exe and Path(exe).exists():
                             return exe
                     except (OSError, subprocess.SubprocessError):
-                        continue
+                        continue  # nosec B112
         else:
             for cand in ("python3.12", "python3.11", "python3.10"):
                 exe = shutil.which(cand)
@@ -323,6 +324,171 @@ def system_summary() -> dict[str, Any]:
 
 _CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r", "\n")
 
+_BASE_ENV_ALLOW = frozenset({
+    "PATH",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "LC_MESSAGES",
+    "TZ",
+    "TERM",
+    "TMP",
+    "TEMP",
+    "TMPDIR",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "REQUESTS_CA_BUNDLE",
+    "CURL_CA_BUNDLE",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "XDG_CACHE_HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_RUNTIME_DIR",
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+})
+
+_WIN_ENV_ALLOW = frozenset({
+    "SYSTEMROOT",
+    "WINDIR",
+    "COMSPEC",
+    "PATHEXT",
+    "SYSTEMDRIVE",
+    "PROGRAMFILES",
+    "PROGRAMFILES(X86)",
+    "PROGRAMW6432",
+    "COMMONPROGRAMFILES",
+    "COMMONPROGRAMFILES(X86)",
+    "PROGRAMDATA",
+    "OS",
+    "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE",
+    "PROCESSOR_IDENTIFIER",
+    "PROCESSOR_LEVEL",
+    "PROCESSOR_REVISION",
+    "USERPROFILE",
+    "LOCALAPPDATA",
+    "APPDATA",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "PUBLIC",
+    "ALLUSERSPROFILE",
+    "USERNAME",
+    "USERDOMAIN",
+    "COMPUTERNAME",
+})
+
+_NET_ENV_ALLOW = frozenset({
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "ALL_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "no_proxy",
+    "all_proxy",
+})
+
+_GPU_ENV_ALLOW = frozenset({
+    "CUDA_VISIBLE_DEVICES",
+    "CUDA_PATH",
+    "CUDA_HOME",
+    "CUDNN_PATH",
+    "CUDA_DEVICE_ORDER",
+    "HIP_VISIBLE_DEVICES",
+    "ROCM_PATH",
+    "HSA_OVERRIDE_GFX_VERSION",
+    "PYTORCH_ENABLE_MPS_FALLBACK",
+    "OMP_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "OPENBLAS_NUM_THREADS",
+})
+
+_INSTALLER_ENV_ALLOW = frozenset({
+    "GOPATH",
+    "GOMODCACHE",
+    "GOCACHE",
+    "GOPROXY",
+    "GIT_SSL_CAINFO",
+    "UV_PYTHON_PREFERENCE",
+    "UV_LINK_MODE",
+})
+
+
+def _set_env_value(env: dict[str, str], key: str, value: str) -> None:
+    if IS_WINDOWS:
+        key_up = key.upper()
+        for existing in [k for k in env if k.upper() == key_up and k != key]:
+            del env[existing]
+    env[key] = value
+
+
+def build_sanitized_env(
+    *,
+    extra: dict[str, str] | None = None,
+    inject_keys: dict[str, str] | None = None,
+    allow_network: bool = True,
+    allow_gpu: bool = False,
+    for_installer: bool = False,
+) -> dict[str, str]:
+    """Build a minimal allowlist-based subprocess environment without host secrets or loader hooks."""
+    allowed_exact: set[str] = set(_BASE_ENV_ALLOW)
+    if IS_WINDOWS:
+        allowed_exact.update(_WIN_ENV_ALLOW)
+    if allow_network:
+        allowed_exact.update(_NET_ENV_ALLOW)
+    if allow_gpu:
+        allowed_exact.update(_GPU_ENV_ALLOW)
+        if not IS_WINDOWS:
+            allowed_exact.add("LD_LIBRARY_PATH")
+    if for_installer:
+        allowed_exact.update(_INSTALLER_ENV_ALLOW)
+
+    allowed_upper = {k.upper() for k in allowed_exact} if IS_WINDOWS else set()
+    env: dict[str, str] = {}
+    seen_upper: set[str] = set()
+    for k, v in os.environ.items():
+        if IS_WINDOWS:
+            ku = k.upper()
+            if ku in allowed_upper and ku not in seen_upper:
+                env[k] = v
+                seen_upper.add(ku)
+        elif k in allowed_exact:
+            env[k] = v
+
+    _set_env_value(env, "PYTHONNOUSERSITE", "1")
+    _set_env_value(env, "PYTHONIOENCODING", "utf-8")
+
+    if not allow_network:
+        _set_env_value(env, "HF_HUB_OFFLINE", "1")
+        _set_env_value(env, "TRANSFORMERS_OFFLINE", "1")
+        _set_env_value(env, "HF_DATASETS_OFFLINE", "1")
+        _set_env_value(env, "NO_PROXY", "*")
+        if not IS_WINDOWS:
+            _set_env_value(env, "no_proxy", "*")
+        proxy_keys = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY") if IS_WINDOWS else ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")
+        for proxy_key in proxy_keys:
+            _set_env_value(env, proxy_key, "")
+
+    if for_installer:
+        _set_env_value(env, "PIP_DISABLE_PIP_VERSION_CHECK", "1")
+        _set_env_value(env, "PIP_NO_INPUT", "1")
+        _set_env_value(env, "PIP_PROGRESS_BAR", "off")
+        _set_env_value(env, "PIP_USER", "0")
+        _set_env_value(env, "GIT_TERMINAL_PROMPT", "0")
+        _set_env_value(env, "GIT_ASKPASS", "")
+        _set_env_value(env, "GOSUMDB", "sum.golang.org")
+
+    if extra:
+        for k, v in extra.items():
+            _set_env_value(env, k, str(v))
+    if inject_keys:
+        for k, v in inject_keys.items():
+            _set_env_value(env, k, str(v))
+    return env
+
 
 def csv_safe_cell(val: Any) -> Any:
     """Neutralize spreadsheet formula injection while preserving pure numeric values."""
@@ -336,6 +502,30 @@ def csv_safe_cell(val: Any) -> Any:
     if s.startswith(_CSV_FORMULA_PREFIXES):
         return "'" + s
     return s
+
+
+_IMAGE_MIME_FALLBACKS: dict[str, str] = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".tif": "image/tiff",
+    ".tiff": "image/tiff",
+    ".bmp": "image/bmp",
+    ".heic": "image/heic",
+    ".heif": "image/heif",
+    ".avif": "image/avif",
+    ".svg": "image/svg+xml",
+}
+
+
+def guess_image_mime(path: Path) -> str | None:
+    """Return image MIME type with extension fallbacks for minimal OS/container MIME tables."""
+    ctype, _ = mimetypes.guess_type(str(path))
+    if ctype and ctype.startswith("image/"):
+        return ctype
+    return _IMAGE_MIME_FALLBACKS.get(path.suffix.lower())
 
 
 def csv_safe_row(row: list[Any]) -> list[Any]:

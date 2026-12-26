@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from http import HTTPStatus
+import math
 import mimetypes
 import re
 from typing import TYPE_CHECKING
 import urllib.parse
 
 from .geophoto import compute_solar_analysis
+from .platform_utils import guess_image_mime
 
 if TYPE_CHECKING:
     from .server import AppContext, OSINTRequestHandler
@@ -58,14 +60,14 @@ def dispatch_media_get(
         if not target:
             handler._send_error_json("Frame not found.", 404)
             return True
-        ctype, _ = mimetypes.guess_type(str(target))
+        ctype = guess_image_mime(target) or mimetypes.guess_type(str(target))[0]
         frame_hdrs = {
             "Cache-Control": "private, max-age=300",
             "Content-Security-Policy": "default-src 'none'; sandbox",
         }
         if ctype == "image/svg+xml":
             frame_hdrs["Content-Disposition"] = 'attachment; filename="frame.svg"'
-        handler._send_bytes(target.read_bytes(), ctype or "image/jpeg", extra_headers=frame_hdrs)
+        handler._send_file(target, ctype or "image/jpeg", extra_headers=frame_hdrs)
         return True
 
     if path == "/api/telegram/status":
@@ -131,16 +133,14 @@ def dispatch_media_get(
         if not target or not target.is_file():
             handler._send_error_json("Image not found.", 404)
             return True
-        ctype, _ = mimetypes.guess_type(str(target))
-        if not ctype or not ctype.startswith("image/"):
-            ctype = "application/octet-stream"
+        ctype = guess_image_mime(target) or "application/octet-stream"
         img_hdrs = {
             "Cache-Control": "private, max-age=300",
             "Content-Security-Policy": "default-src 'none'; sandbox",
         }
         if ctype == "image/svg+xml":
             img_hdrs["Content-Disposition"] = 'attachment; filename="image.svg"'
-        handler._send_bytes(target.read_bytes(), ctype, extra_headers=img_hdrs)
+        handler._send_file(target, ctype, extra_headers=img_hdrs)
         return True
 
     return False
@@ -205,6 +205,10 @@ def dispatch_media_post(
             raise ValueError("Invalid numeric parameters.") from exc
         if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
             raise ValueError("Invalid latitude/longitude.")
+        if sr is not None and not math.isfinite(sr):
+            raise ValueError("Invalid shadow_ratio parameter.")
+        if tz_h is not None and not math.isfinite(tz_h):
+            raise ValueError("Invalid tz_offset_hours parameter.")
         res = compute_solar_analysis(
             lat,
             lon,
@@ -257,28 +261,32 @@ def dispatch_media_post(
     if path == "/api/geophoto/rapidocr/install":
         handler._read_json()
         ctx.security.ensure_lawful_use()
-        st = ctx.geophoto.start_rapidocr_install()
+        with ctx.guard_start():
+            st = ctx.geophoto.start_rapidocr_install()
         handler._send_json({"install": st}, status=HTTPStatus.ACCEPTED)
         return True
 
     if path == "/api/geophoto/osv5m/install":
         handler._read_json()
         ctx.security.ensure_lawful_use()
-        st = ctx.geophoto.start_osv5m_install()
+        with ctx.guard_start():
+            st = ctx.geophoto.start_osv5m_install()
         handler._send_json({"install": st}, status=HTTPStatus.ACCEPTED)
         return True
 
     if path == "/api/geophoto/geonames/install":
         handler._read_json()
         ctx.security.ensure_lawful_use()
-        st = ctx.geophoto.start_geonames_install()
+        with ctx.guard_start():
+            st = ctx.geophoto.start_geonames_install()
         handler._send_json({"install": st}, status=HTTPStatus.ACCEPTED)
         return True
 
     if path == "/api/geophoto/runtime/install-cuda":
         handler._read_json()
         ctx.security.ensure_lawful_use()
-        st = ctx.geophoto.start_cuda_torch_install()
+        with ctx.guard_start():
+            st = ctx.geophoto.start_cuda_torch_install()
         handler._send_json({"install": st}, status=HTTPStatus.ACCEPTED)
         return True
 

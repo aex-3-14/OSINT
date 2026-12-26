@@ -165,6 +165,8 @@ class SchedulerManager:
                 if isinstance(s, dict) and s.get("id"):
                     s.setdefault("diff_history", [])
                     s.setdefault("last_snapshot", [])
+                    wh = str(s.get("webhook_url") or "").strip()
+                    s["webhook_url"] = wh if (wh and safe_http_url(wh)) else ""
                     try:
                         if s.get("enabled"):
                             s["next_run_at"] = next_cron_run(s.get("cron", "@daily"))
@@ -321,7 +323,7 @@ class SchedulerManager:
             if "notify_on_error" in patch:
                 s["notify_on_error"] = bool(patch["notify_on_error"])
             if "webhook_url" in patch:
-                wh = str(patch["webhook_url"] or "").strip()
+                wh = str(patch["webhook_url"] or "").strip()[:400]
                 if wh and not safe_http_url(wh):
                     raise ValueError("Webhook URL must start with http:// or https://.")
                 if wh and self.security is not None:

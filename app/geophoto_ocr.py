@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
 import subprocess
 import threading
@@ -15,7 +14,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .platform_utils import IS_WINDOWS, popen_kwargs, run_hidden_kwargs, terminate_process_tree
+from .platform_utils import IS_WINDOWS, build_sanitized_env, popen_kwargs, run_hidden_kwargs, terminate_process_tree
 
 logger = logging.getLogger(__name__)
 RAPIDOCR_PACKAGE = "rapidocr-onnxruntime==1.2.3"
@@ -101,14 +100,7 @@ class _OCRStoppedError(Exception):
 
 
 def _offline_env() -> dict[str, str]:
-    env = dict(os.environ)
-    env["HF_HUB_OFFLINE"] = "1"
-    env["TRANSFORMERS_OFFLINE"] = "1"
-    env["NO_PROXY"] = "*"
-    env["no_proxy"] = "*"
-    for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
-        env[key] = ""
-    return env
+    return build_sanitized_env(allow_network=False, allow_gpu=True)
 
 
 def _run_ocr_subprocess(
@@ -214,6 +206,7 @@ def _python_has_module(py_exe: str, module_name: str) -> bool:
             [py_exe, "-c", "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec(sys.argv[1]) else 1)", mod],
             capture_output=True,
             timeout=5,
+            env=build_sanitized_env(allow_network=False),
             **run_hidden_kwargs(),
         )
         return proc.returncode == 0
@@ -389,15 +382,18 @@ def analyze_ocr_hints(lines: list[str]) -> dict[str, Any]:
         sn = sc["script"]
         if sn == "Cyrillic":
             add_hint("Script", "Cyrillic text", "Russia / Ukraine / Belarus / Central Asia / Balkans", 0.72, f"{sc['pct']}% letters")
-            if any(c in low for c in "іїєґ"):
-                add_hint("Language", "Ukrainian", "Ukraine", 0.92, "Unique chars і/ї/є/ґ")
-                languages.add("Ukrainian")
-            elif any(c in low for c in "ўқғҳ"):
-                add_hint("Language", "Uzbek (Cyrillic)", "Uzbekistan", 0.92, "Unique chars ў/қ/ғ/ҳ")
-                languages.add("Uzbek")
-            elif any(c in low for c in "әіңғүұқөһ"):
+            if any(c in low for c in "әңүұөһ") or ("і" in low and any(c in low for c in "қғ") and not any(c in low for c in "їєґўҳ")):
                 add_hint("Language", "Kazakh", "Kazakhstan", 0.92, "Kazakh Cyrillic letters")
                 languages.add("Kazakh")
+            elif any(c in low for c in "ўҳ"):
+                add_hint("Language", "Uzbek (Cyrillic)", "Uzbekistan", 0.92, "Unique chars ў/қ/ғ/ҳ")
+                languages.add("Uzbek")
+            elif any(c in low for c in "їєґі"):
+                add_hint("Language", "Ukrainian", "Ukraine", 0.92, "Unique chars і/ї/є/ґ")
+                languages.add("Ukrainian")
+            elif any(c in low for c in "қғ"):
+                add_hint("Language", "Uzbek (Cyrillic)", "Uzbekistan", 0.85, "Shared chars қ/ғ")
+                languages.add("Uzbek")
         elif sn == "Japanese Kana":
             add_hint("Script", "Hiragana/Katakana", "Japan", 0.96, f"{sc['pct']}% chars")
             languages.add("Japanese")

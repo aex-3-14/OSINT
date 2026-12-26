@@ -1,0 +1,62 @@
+# Version control & CI
+.git/
+.github/
+
+# Runtime data, downloads, and isolated tool environments
+data/
+
+# Python virtual environments & caches
+.venv/
+.venv.*/
+venv/
+env/
+ENV/
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# Test, lint, and dev-only files
+tests/
+assets/
+audit_plan.md
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.coverage
+htmlcov/
+node_modules/
+
+# Logs, local databases, and secrets
+*.log
+logs/
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+*.p12
+api_keys.json
+security.json
+telegram_config.json
+
+# Temp, backup, OS, and editor artifacts
+*.tmp
+*.bak
+*.swp
+*~
+.DS_Store
+Thumbs.db
+desktop.ini

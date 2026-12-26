@@ -1416,7 +1416,7 @@ export function renderCasesView(container, ctx, animate = false) {
             ]),
             h("div", { style: "display:grid; grid-template-columns:repeat(auto-fill, minmax(150px, 1fr)); gap:10px;" }, cl.items.map((it) => {
               const imgHref = safeMediaUrl(it.image_url);
-              return h("div", { style: "border:1px solid var(--border); border-radius:6px; overflow:hidden; background:var(--panel-bg-alt);" }, [
+              return h("div", { style: "border:1px solid var(--border); border-radius:6px; overflow:hidden; background:var(--surface-alt);" }, [
                 imgHref ? h("img", { src: imgHref, alt: it.filename, style: "width:100%; height:100px; object-fit:cover; display:block;" }) : null,
                 h("div", { style: "padding:6px;" }, [
                   h("div", { class: "mono", style: "font-size:calc(11px * var(--font-scale)); word-break:break-all;", text: it.filename }),

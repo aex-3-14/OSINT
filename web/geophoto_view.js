@@ -2069,7 +2069,7 @@ function renderVideoTab(wrap, ctx) {
         ? h("div", { style: "display:grid; grid-template-columns:repeat(auto-fill, minmax(120px, 1fr)); gap:8px; margin-bottom:12px;" },
             activeJob.frames.map((fr) => {
               const frameHref = safeMediaUrl(fr.url);
-              return h("div", { style: "border:1px solid var(--border); border-radius:6px; overflow:hidden; background:var(--panel-bg-alt);" }, [
+              return h("div", { style: "border:1px solid var(--border); border-radius:6px; overflow:hidden; background:var(--surface-alt);" }, [
                 frameHref ? h("img", { src: frameHref, alt: fr.name, style: "width:100%; height:76px; object-fit:cover; display:block;" }) : null,
                 h("div", { class: "field-help mono", style: "padding:3px 6px; text-align:center;", text: `${fr.timestamp_s}s` }),
               ]);

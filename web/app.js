@@ -35,6 +35,19 @@ const state = {
   categories: [],
   tools: [],
   keys: [],
+  keyVault: {
+    enabled: false,
+    locked: false,
+    corrupted: false,
+    auto_lock_minutes: 15,
+    locked_at: "",
+    last_unlocked_at: "",
+    failed_attempts: 0,
+    retry_after_s: 0,
+    key_count: 0,
+    protection: "file_0600",
+  },
+  vaultFormOpen: "",
   settings: { auto_install_on_startup: true, install_concurrency: 2 },
   security: {
     lawful_use: { accepted: false, accepted_at: "", version: "", accepted_current: false, current_version: "1.0" },
@@ -382,6 +395,20 @@ function renderMain() {
       );
       return;
     }
+
+    const viewTitles = {
+      find: "Find · OSINT",
+      geophoto: "Geo-Photo · OSINT",
+      telegram: "Telegram · OSINT",
+      cases: "Cases · OSINT",
+      workflows: "Chains · OSINT",
+      monitor: "Monitor · OSINT",
+      overview: "OSINT · Tools",
+      downloads: "Downloads · OSINT",
+      history: "History · OSINT",
+      settings: "Settings · OSINT",
+    };
+    if (viewTitles[state.activeView]) document.title = viewTitles[state.activeView];
 
     if (state.activeView === "find") renderFindView(els.content, appCtx, isNewView);
     else if (state.activeView === "geophoto") renderGeoPhotoView(els.content, viewCtx, isNewView);
@@ -932,6 +959,7 @@ async function loadCatalog() {
   state.service = data.service || state.service;
   state.system = data.system || state.system;
   state.keys = data.keys || [];
+  if (data.vault) state.keyVault = data.vault;
   renderSidebar();
 }
 
@@ -1377,6 +1405,20 @@ function connectSSE() {
       state.security = msg.security;
       updateFooterSecurity(state.security);
       if (state.activeView === "settings") renderMain();
+    } else if (msg.type === "vault_updated" && msg.vault) {
+      const wasLocked = Boolean(state.keyVault?.locked);
+      state.keyVault = msg.vault;
+      if (msg.vault.locked) state.vaultFormOpen = "";
+      api("/api/keys").then((data) => {
+        state.keys = data.keys || [];
+        if (data.vault) state.keyVault = data.vault;
+        if (msg.vault.locked && !wasLocked) {
+          toast("API key vault locked.", "info");
+          if (state.activeView === "settings" || state.activeView === "tool") renderMain();
+        } else if (state.activeView === "settings" && !isFormFieldFocused()) {
+          renderMain();
+        }
+      }).catch(() => {});
     } else if (msg.type === "geophoto_caps_updated" || msg.type === "model_runtime_updated") {
       refreshGeoPhoto().then(() => {
         if (state.activeView !== "geophoto" && state.activeView !== "settings") return;

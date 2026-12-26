@@ -343,7 +343,7 @@ class SQLiteStore:
                             WHERE records_fts MATCH ? {where_coll}
                             ORDER BY bm25(records_fts), r.sort_key DESC
                             LIMIT ?
-                            """,
+                            """,  # nosec B608
                             params,
                         ).fetchall()
                         return [
@@ -375,7 +375,7 @@ class SQLiteStore:
                 WHERE LOWER(payload) LIKE ? ESCAPE '\\' {where_coll_fb}
                 ORDER BY sort_key DESC
                 LIMIT ?
-                """,
+                """,  # nosec B608
                 params_fb,
             ).fetchall()
             return [

@@ -324,6 +324,8 @@ def dispatch_cases_delete(handler: OSINTRequestHandler, ctx: AppContext, path: s
     m = re.match(r"^/api/cases/([a-f0-9]+)$", path)
     if m:
         ok = ctx.cases.delete_case(m.group(1))
+        if ok:
+            ctx.scheduler._broadcast({"type": "case_updated", "case_id": m.group(1)})
         handler._send_json({"deleted": ok}, status=200 if ok else 404)
         return True
     m = re.match(r"^/api/reports/templates/([a-z0-9_\-]+)$", path)

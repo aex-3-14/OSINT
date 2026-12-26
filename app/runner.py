@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import os
 import queue
 import re
 import socket
@@ -19,6 +18,7 @@ from .builtin_recon import run_builtin_lookup
 from .geolocate import run_geoclip_predict, run_image_locator
 from .installer import ToolManager
 from .platform_utils import (
+    build_sanitized_env,
     is_within,
     load_json_safe,
     popen_kwargs,
@@ -27,7 +27,6 @@ from .platform_utils import (
     write_private_json,
 )
 from .registry import ToolSpec, build_command, get_tool
-from .secrets_store import KEY_SPEC_MAP
 
 logger = logging.getLogger(__name__)
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -80,13 +79,7 @@ def _redact_secrets(line: str, key_store: Any = None, extra_secrets: tuple[str, 
 
 
 def _isolated_env(env_keys: dict[str, str], extra: dict[str, str] | None = None) -> dict[str, str]:
-    env = os.environ.copy()
-    for secret_env in KEY_SPEC_MAP:
-        env.pop(secret_env, None)
-    if extra:
-        env.update(extra)
-    env.update(env_keys)
-    return env
+    return build_sanitized_env(extra=extra, inject_keys=env_keys, allow_network=True)
 
 
 class RunManager:
@@ -380,7 +373,10 @@ class RunManager:
         if self.security is not None:
             self.security.check_tool_params(tool_id, params)
 
-        status = self.installer.get_status(tool_id)
+        if tool.install_type != "builtin":
+            status = self.installer.verify_before_run(tool_id) if hasattr(self.installer, "verify_before_run") else self.installer.get_status(tool_id)
+        else:
+            status = self.installer.get_status(tool_id)
         if tool.install_type != "builtin" and status.get("status") != "installed":
             raise RuntimeError(f"{tool.name} is not installed yet. Install it first from the tool page or Downloads tab.")
 
@@ -390,6 +386,8 @@ class RunManager:
             env_keys = self.key_store.env_for_keys(tool.byok_keys)
         if tool.byok_required and tool.byok_keys and not env_keys:
             needed = ", ".join(tool.byok_keys[:3])
+            if self.key_store is not None and hasattr(self.key_store, "is_locked") and self.key_store.is_locked():
+                raise ValueError(f"{tool.name} requires a BYOK API key ({needed}), but the API key vault is locked. Unlock it in Settings → API Keys first.")
             raise ValueError(f"{tool.name} requires a BYOK API key ({needed}). Configure it in Settings → API Keys first.")
 
         run_id = uuid.uuid4().hex[:12]
@@ -457,7 +455,7 @@ class RunManager:
         final_status = "completed"
         temp_targets = self.temp_dir / f"targets_{run_id}.txt"
         extra_secrets = tuple(env_keys.values())
-        emit = lambda line: self._emit_line(run_id, line, extra_secrets=extra_secrets)
+        emit = lambda line: self._emit_line(run_id, line, extra_secrets=extra_secrets)  # noqa: E731
         try:
             if tool.id == "image-locator":
                 img_path = self.resolve_upload(str(params.get("file_id") or ""))
@@ -634,7 +632,7 @@ class RunManager:
             self._service_starting = True
             stop_seq = self._service_stop_seq
         try:
-            status = self.installer.get_status("spiderfoot")
+            status = self.installer.verify_before_run("spiderfoot") if hasattr(self.installer, "verify_before_run") else self.installer.get_status("spiderfoot")
             if status.get("status") != "installed":
                 raise RuntimeError("SpiderFoot is not installed yet.")
             py = status.get("python")

@@ -16,7 +16,7 @@ from pathlib import Path
 from collections.abc import Callable
 from typing import Any
 
-from .platform_utils import popen_kwargs, run_hidden_kwargs, terminate_process_tree
+from .platform_utils import build_sanitized_env, popen_kwargs, run_hidden_kwargs, terminate_process_tree
 
 logger = logging.getLogger(__name__)
 
@@ -192,12 +192,13 @@ def map_links(lat: float, lon: float) -> dict[str, str]:
 
 def _extract_exif_with_exiftool(image_path: Path, exiftool_exe: str) -> dict[str, Any]:
     proc = subprocess.run(
-        [exiftool_exe, "-j", "-n", "-G", str(image_path)],
+        [exiftool_exe, "-j", "-n", "-G", "--", str(image_path)],
         capture_output=True,
         text=True,
         encoding="utf-8",
         errors="replace",
         timeout=25,
+        env=build_sanitized_env(allow_network=False),
         **run_hidden_kwargs(),
     )
     if proc.returncode != 0 or not proc.stdout.strip():
@@ -377,6 +378,7 @@ def run_geoclip_predict(
         text=True,
         encoding="utf-8",
         errors="replace",
+        env=build_sanitized_env(allow_network=True, allow_gpu=True),
         **popen_kwargs(),
     )
     if proc.stdout is None:

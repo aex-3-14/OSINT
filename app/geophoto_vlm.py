@@ -15,7 +15,6 @@ import ctypes
 import json
 import logging
 import math
-import mimetypes
 import os
 import platform
 import re
@@ -30,7 +29,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from .platform_utils import load_json_safe, run_hidden_kwargs, write_private_json
+from .platform_utils import build_sanitized_env, guess_image_mime, load_json_safe, run_hidden_kwargs, write_private_json
 from .security import _is_internal_hostname, _parse_ip, is_non_public_ip, safe_post_json
 
 logger = logging.getLogger(__name__)
@@ -237,6 +236,7 @@ def probe_hardware(*, force: bool = False) -> dict[str, Any]:
                 capture_output=True,
                 text=True,
                 timeout=3,
+                env=build_sanitized_env(allow_network=False, allow_gpu=True),
                 **run_hidden_kwargs(),
             )
             if proc.returncode == 0 and proc.stdout.strip():
@@ -353,8 +353,8 @@ def _sniff_image_mime(image_path: Path, raw: bytes) -> str:
         return "image/webp"
     if raw.startswith((b"GIF87a", b"GIF89a")):
         return "image/gif"
-    guessed, _ = mimetypes.guess_type(str(image_path))
-    if guessed and guessed.startswith("image/"):
+    guessed = guess_image_mime(image_path)
+    if guessed:
         return guessed
     return "image/jpeg"
 
@@ -367,7 +367,8 @@ def _encode_image_with_mime(image_path: Path, max_dim: int = 1024, py_exe: str =
         snippet = (
             "import base64, io, sys\n"
             "from PIL import Image\n"
-            "img = Image.open(sys.argv[1]).convert('RGB')\n"
+            "with Image.open(sys.argv[1]) as src_img:\n"
+            "    img = src_img.convert('RGB')\n"
             "img.thumbnail((int(sys.argv[2]), int(sys.argv[2])))\n"
             "buf = io.BytesIO()\n"
             "img.save(buf, format='JPEG', quality=85)\n"
@@ -379,6 +380,7 @@ def _encode_image_with_mime(image_path: Path, max_dim: int = 1024, py_exe: str =
                 capture_output=True,
                 text=True,
                 timeout=20,
+                env=build_sanitized_env(allow_network=False, allow_gpu=True),
                 **run_hidden_kwargs(),
             )
             for ln in proc.stdout.splitlines():
@@ -715,6 +717,8 @@ class VLMConfigStore:
         else:
             api_key = self.key_store.get("VLM_API_KEY") if self.key_store else ""
             if not api_key:
+                if self.key_store and hasattr(self.key_store, "is_locked") and self.key_store.is_locked():
+                    raise ValueError("API key vault is locked. Unlock it in Settings → API Keys before using BYOK VLM.")
                 raise ValueError("Configure VLM_API_KEY in Settings → API Keys before using BYOK VLM.")
             model = str(model_override or cfg["byok_model"]).strip()
             assert_model_allowed(model)

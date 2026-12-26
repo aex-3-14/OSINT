@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any
 import urllib.parse
 import uuid
 
-from .platform_utils import is_within, system_summary
+from .platform_utils import guess_image_mime, is_within, system_summary
 from .probability import get_pivot_catalog
 from .registry import CATEGORIES, TOOLS, get_tool
 
@@ -48,11 +48,15 @@ def dispatch_core_get(
                 "service": ctx.runner.get_service_status(),
                 "system": sys_info,
                 "keys": ctx.keys.list_public(),
+                "vault": ctx.keys.vault_status(),
             }
         )
         return True
     if path == "/api/keys":
-        handler._send_json({"keys": ctx.keys.list_public()})
+        handler._send_json({"keys": ctx.keys.list_public(), "vault": ctx.keys.vault_status()})
+        return True
+    if path == "/api/keys/vault":
+        handler._send_json({"vault": ctx.keys.vault_status()})
         return True
     if path == "/api/settings":
         handler._send_json(ctx.settings.get())
@@ -99,12 +103,12 @@ def dispatch_core_get(
         if not target or not target.is_file():
             handler._send_error_json("Upload not found.", 404)
             return True
-        ctype, _ = mimetypes.guess_type(str(target))
-        if not ctype or not ctype.startswith("image/") or ctype == "image/svg+xml":
+        ctype = guess_image_mime(target)
+        if not ctype or ctype == "image/svg+xml":
             handler._send_error_json("Not an image preview.", 403)
             return True
-        handler._send_bytes(
-            target.read_bytes(),
+        handler._send_file(
+            target,
             ctype,
             extra_headers={
                 "Cache-Control": "private, max-age=300",
@@ -169,8 +173,8 @@ def dispatch_core_get(
             return True
         ctype, _ = mimetypes.guess_type(str(target))
         safe_art_name = re.sub(r"[^A-Za-z0-9._\-]", "_", target.name)[:128] or "artifact.bin"
-        handler._send_bytes(
-            target.read_bytes(),
+        handler._send_file(
+            target,
             ctype or "application/octet-stream",
             extra_headers={
                 "Content-Disposition": f'attachment; filename="{safe_art_name}"',
@@ -194,10 +198,17 @@ def _handle_upload(handler: OSINTRequestHandler, ctx: AppContext) -> None:
         handler._send_error_json("File exceeds 200 MB limit.", status=413)
         return
     raw_name = urllib.parse.unquote(handler.headers.get("X-Filename") or "file.bin").replace("\\", "/")
-    safe_name = re.sub(r"[^A-Za-z0-9._ \-]", "_", Path(raw_name).name)[:128] or "file.bin"
-    suffix = Path(safe_name).suffix[:16]
-    if not re.match(r"^\.[A-Za-z0-9]{1,15}$", suffix):
-        suffix = ""
+    cleaned_name = re.sub(r"[^A-Za-z0-9._ \-]", "_", Path(raw_name).name) or "file.bin"
+    raw_suffix = Path(cleaned_name).suffix
+    suffix = raw_suffix if re.match(r"^\.[A-Za-z0-9]{1,15}$", raw_suffix) else ""
+    if len(cleaned_name) > 128:
+        if suffix:
+            stem = Path(cleaned_name).stem[: max(1, 128 - len(suffix))]
+            safe_name = f"{stem}{suffix}"
+        else:
+            safe_name = cleaned_name[:128]
+    else:
+        safe_name = cleaned_name
     file_id = uuid.uuid4().hex
     dest = (ctx.uploads_dir / f"{file_id}{suffix}").resolve()
     if not is_within(dest, ctx.uploads_dir):
@@ -290,6 +301,7 @@ def dispatch_core_post(
         return True
 
     if path == "/api/updates/check":
+        ctx.security.ensure_lawful_use()
         updates = ctx.installer.check_updates()
         handler._send_json({"updates": updates})
         return True
@@ -390,7 +402,78 @@ def dispatch_core_post(
         raw_keys = body.get("keys")
         patch: dict[str, Any] = raw_keys if isinstance(raw_keys, dict) else body
         keys = ctx.keys.update(patch)
-        handler._send_json({"keys": keys})
+        handler._send_json({"keys": keys, "vault": ctx.keys.vault_status()})
+        return True
+
+    if path == "/api/keys/vault/setup":
+        body = handler._read_json()
+        raw_pw = body.get("password")
+        raw_confirm = body.get("confirm_password")
+        status = ctx.keys.setup_password(
+            raw_pw if isinstance(raw_pw, str) else "",
+            confirm_password=raw_confirm if isinstance(raw_confirm, str) else ("" if raw_confirm is not None else None),
+            auto_lock_minutes=body.get("auto_lock_minutes"),
+        )
+        handler._send_json({"vault": status, "keys": ctx.keys.list_public()})
+        return True
+
+    if path == "/api/keys/vault/unlock":
+        body = handler._read_json()
+        raw_pw = body.get("password")
+        status = ctx.keys.unlock(raw_pw if isinstance(raw_pw, str) else "")
+        handler._send_json({"vault": status, "keys": ctx.keys.list_public()})
+        return True
+
+    if path == "/api/keys/vault/lock":
+        handler._read_json()
+        status = ctx.keys.lock()
+        handler._send_json({"vault": status, "keys": ctx.keys.list_public()})
+        return True
+
+    if path == "/api/keys/vault/change-password":
+        body = handler._read_json()
+        raw_cur = body.get("current_password")
+        raw_new = body.get("new_password")
+        raw_confirm = body.get("confirm_password")
+        status = ctx.keys.change_password(
+            raw_cur if isinstance(raw_cur, str) else "",
+            raw_new if isinstance(raw_new, str) else "",
+            confirm_password=raw_confirm if isinstance(raw_confirm, str) else ("" if raw_confirm is not None else None),
+        )
+        handler._send_json({"vault": status, "keys": ctx.keys.list_public()})
+        return True
+
+    if path == "/api/keys/vault/disable":
+        body = handler._read_json()
+        if not body.get("confirm_disable"):
+            handler._send_error_json(
+                "Explicit confirmation required before removing vault password protection.",
+                status=428,
+                extra={"confirm_required": True},
+            )
+            return True
+        raw_cur = body.get("current_password")
+        status = ctx.keys.disable_password(raw_cur if isinstance(raw_cur, str) else "")
+        handler._send_json({"vault": status, "keys": ctx.keys.list_public()})
+        return True
+
+    if path == "/api/keys/vault/config":
+        body = handler._read_json()
+        status = ctx.keys.set_auto_lock(body.get("auto_lock_minutes"))
+        handler._send_json({"vault": status})
+        return True
+
+    if path == "/api/keys/vault/reset":
+        body = handler._read_json()
+        if not body.get("confirm_wipe"):
+            handler._send_error_json(
+                "Explicit confirmation required before wiping the encrypted key vault.",
+                status=428,
+                extra={"confirm_required": True},
+            )
+            return True
+        status = ctx.keys.reset_vault()
+        handler._send_json({"vault": status, "keys": ctx.keys.list_public()})
         return True
 
     if path == "/api/upload":
@@ -442,7 +525,7 @@ def dispatch_core_delete(handler: OSINTRequestHandler, ctx: AppContext, path: st
     if m:
         try:
             deleted = ctx.keys.delete(m.group(1))
-            handler._send_json({"deleted": deleted, "keys": ctx.keys.list_public()})
+            handler._send_json({"deleted": deleted, "keys": ctx.keys.list_public(), "vault": ctx.keys.vault_status()})
         except ValueError as exc:
             handler._send_error_json(str(exc), status=400)
         return True

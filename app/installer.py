@@ -41,6 +41,7 @@ from typing import Any, Literal
 from .platform_utils import (
     IS_WINDOWS,
     SYSTEM,
+    build_sanitized_env,
     chmod_executable,
     exe_filename,
     find_best_python,
@@ -56,7 +57,6 @@ from .platform_utils import (
     write_private_json,
 )
 from .registry import TOOLS, ToolSpec, get_tool, pinned_version_label, resolve_tool_pin
-from .secrets_store import KEY_SPEC_MAP
 from .security import (
     _PinnedHTTPSConnection,
     _is_internal_hostname,
@@ -74,6 +74,15 @@ MAX_ZIP_RATIO_MIN_BYTES = 1 * 1024 * 1024  # Check zip ratio for entries >= 1 MB
 MAX_TAR_RATIO_MIN_BYTES = 10 * 1024 * 1024  # Check tar ratio when total >= 10 MB
 MAX_HTTP_GET_BYTES = 10 * 1024 * 1024  # 10 MB ceiling for metadata API/HTML fetches
 MAX_REDIRECTS = 10
+GITHUB_DOWNLOAD_HOSTS: tuple[str, ...] = ("api.github.com", "github.com", "*.githubusercontent.com")
+EXIFTOOL_DOWNLOAD_HOSTS: tuple[str, ...] = (
+    "exiftool.org",
+    "www.exiftool.org",
+    "sourceforge.net",
+    "downloads.sourceforge.net",
+    "*.dl.sourceforge.net",
+)
+GEONAMES_DOWNLOAD_HOSTS: tuple[str, ...] = ("download.geonames.org",)
 _WIN_DRIVE_RE = re.compile(r"^[A-Za-z]:")
 _SKIP_ASSET_TOKENS = ("sha256", "sha512", "checksum", ".sig", ".asc", ".md5", ".pem", ".sbom")
 _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -139,6 +148,7 @@ def _python_minor_version(py_exe: str | Path) -> tuple[int, int]:
             capture_output=True,
             text=True,
             timeout=5,
+            env=build_sanitized_env(allow_network=False),
             **run_hidden_kwargs(),
         )
         if proc.returncode == 0:
@@ -339,12 +349,61 @@ def _safe_extract_archive(
         remove_tree_robust(stage_root)
 
 
-def _validate_and_pin_https_url(url: str) -> tuple[str, int, str, str]:
+def _host_matches_allowlist(host: str, allowed_hosts: tuple[str, ...]) -> bool:
+    h = host.strip().lower().rstrip(".")
+    if not h:
+        return False
+    for pat in allowed_hosts:
+        p = pat.strip().lower().rstrip(".")
+        if not p:
+            continue
+        if p.startswith("*."):
+            suffix = p[2:]
+            if suffix and h.endswith("." + suffix) and len(h) > len(suffix) + 1:
+                return True
+        elif h == p:
+            return True
+    return False
+
+
+def _validate_git_repo_url(repo_url: str) -> str:
+    clean = str(repo_url or "").strip()
+    parsed = urllib.parse.urlparse(clean)
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if scheme != "https" or host != "github.com":
+        raise RuntimeError(f"Blocked untrusted Git repository URL: {_redact_url_for_error(clean)}")
+    if parsed.username is not None or parsed.password is not None or parsed.query or parsed.fragment:
+        raise RuntimeError(f"Git repository URL must not include credentials, query, or fragment: {_redact_url_for_error(clean)}")
+    if not re.match(r"^/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+(?:\.git)?\Z", parsed.path):
+        raise RuntimeError(f"Invalid GitHub repository path: {_redact_url_for_error(clean)}")
+    segs = [s for s in parsed.path.split("/") if s]
+    if len(segs) != 2 or any(s in (".", "..") for s in segs):
+        raise RuntimeError(f"Invalid GitHub repository path: {_redact_url_for_error(clean)}")
+    return clean
+
+
+def _lookup_pinned_sha256(spec: dict[str, Any], asset_name: str) -> str:
+    pins = spec.get("pinned_sha256")
+    if not isinstance(pins, dict):
+        return ""
+    keys = (asset_name, asset_name.lower(), f"{SYSTEM}_{normalized_arch()}")
+    for k in keys:
+        if k in pins:
+            parsed = _parse_sha256_digest(pins[k])
+            if parsed:
+                return parsed
+    return ""
+
+
+def _validate_and_pin_https_url(url: str, *, allowed_hosts: tuple[str, ...] | None = None) -> tuple[str, int, str, str]:
     parsed = urllib.parse.urlparse(str(url or "").strip())
     scheme = (parsed.scheme or "").lower()
     host = (parsed.hostname or "").strip().lower().rstrip(".")
     if scheme != "https" or not host:
         raise RuntimeError(f"Blocked non-HTTPS or invalid URL: {_redact_url_for_error(url)}")
+    if allowed_hosts is not None and not _host_matches_allowlist(host, allowed_hosts):
+        raise RuntimeError(f"Blocked untrusted download host '{host}' for {_redact_url_for_error(url)}")
     port = parsed.port or 443
     path = parsed.path or "/"
     if parsed.query:
@@ -377,6 +436,7 @@ def _open_pinned_https(
     headers: dict[str, str] | None = None,
     timeout: int = 30,
     max_redirects: int = MAX_REDIRECTS,
+    allowed_hosts: tuple[str, ...] | None = None,
 ) -> tuple[str, _PinnedHTTPSConnection, http.client.HTTPResponse]:
     cur_url = str(url or "").strip()
     cur_method = method.upper()
@@ -387,7 +447,7 @@ def _open_pinned_https(
     orig_origin = ((orig_parsed.hostname or "").strip().lower().rstrip("."), orig_parsed.port or 443)
 
     for _ in range(max_redirects + 1):
-        host, port, path, pinned_ip = _validate_and_pin_https_url(cur_url)
+        host, port, path, pinned_ip = _validate_and_pin_https_url(cur_url, allowed_hosts=allowed_hosts)
         if (host, port) != orig_origin:
             for hk in [k for k in req_headers if k.lower() == "authorization"]:
                 req_headers.pop(hk, None)
@@ -616,6 +676,8 @@ def _http_get_bytes(
     timeout: int = 30,
     retries: int = 2,
     max_bytes: int = MAX_HTTP_GET_BYTES,
+    *,
+    allowed_hosts: tuple[str, ...] | None = None,
 ) -> bytes:
     last_exc: Exception | None = None
     req_hdrs = dict(headers or {})
@@ -623,7 +685,10 @@ def _http_get_bytes(
         req_hdrs["Accept-Encoding"] = "gzip"
     for attempt in range(retries + 1):
         try:
-            final_url, conn, resp = _open_pinned_https(url, method="GET", headers=req_hdrs, timeout=timeout)
+            open_kw: dict[str, Any] = {"method": "GET", "headers": req_hdrs, "timeout": timeout}
+            if allowed_hosts is not None:
+                open_kw["allowed_hosts"] = allowed_hosts
+            final_url, conn, resp = _open_pinned_https(url, **open_kw)
             try:
                 try:
                     expected_len = int(resp.getheader("Content-Length") or 0)
@@ -688,16 +753,24 @@ def _http_get_bytes(
     raise RuntimeError(f"Request failed for {_redact_url_for_error(url)}")
 
 
-def _resolve_redirect_url(url: str, timeout: int = 20) -> str:
+def _resolve_redirect_url(
+    url: str,
+    timeout: int = 20,
+    *,
+    allowed_hosts: tuple[str, ...] | None = None,
+) -> str:
     """Resolve HTTPS redirect chain via pinned IPs to get final URL (zero GitHub API quota)."""
+    open_kw: dict[str, Any] = {"timeout": timeout}
+    if allowed_hosts is not None:
+        open_kw["allowed_hosts"] = allowed_hosts
     try:
-        final_url, conn, _resp = _open_pinned_https(url, method="HEAD", timeout=timeout)
+        final_url, conn, _resp = _open_pinned_https(url, method="HEAD", **open_kw)
         conn.close()
         return final_url
     except urllib.error.HTTPError as exc:
         if exc.code in (403, 405):
             exc.close()
-            final_url, conn, _resp = _open_pinned_https(url, method="GET", timeout=timeout)
+            final_url, conn, _resp = _open_pinned_https(url, method="GET", **open_kw)
             conn.close()
             return final_url
         raise
@@ -712,14 +785,22 @@ def _try_parallel_range_download(
     headers: dict[str, str] | None = None,
     timeout: int = 60,
     streams: int = 4,
+    *,
+    allowed_hosts: tuple[str, ...] | None = None,
 ) -> tuple[int, str] | None:
     if expected_size <= 0 or expected_size > max_bytes:
         return None
     probe_hdrs = {**(headers or {}), "Range": "bytes=0-0"}
+    probe_kw: dict[str, Any] = {"method": "GET", "headers": probe_hdrs, "timeout": min(timeout, 20)}
+    if allowed_hosts is not None:
+        probe_kw["allowed_hosts"] = allowed_hosts
     try:
-        final_url, conn, resp = _open_pinned_https(url, method="GET", headers=probe_hdrs, timeout=min(timeout, 20))
+        final_url, conn, resp = _open_pinned_https(url, **probe_kw)
         try:
             if resp.status != 206:
+                return None
+            enc = (resp.getheader("Content-Encoding") or "").strip().lower()
+            if enc not in ("", "identity"):
                 return None
             cr = resp.getheader("Content-Range") or ""
             m = _CONTENT_RANGE_PROBE_RE.match(cr.strip())
@@ -755,10 +836,20 @@ def _try_parallel_range_download(
         for attempt in range(3):
             added = 0
             try:
-                _u, rconn, rresp = _open_pinned_https(final_url, method="GET", headers=r_hdrs, timeout=timeout)
+                range_kw: dict[str, Any] = {"method": "GET", "headers": r_hdrs, "timeout": timeout}
+                if allowed_hosts is not None:
+                    range_kw["allowed_hosts"] = allowed_hosts
+                _u, rconn, rresp = _open_pinned_https(final_url, **range_kw)
                 try:
                     if rresp.status != 206:
                         raise _DownloadIntegrityError(f"Expected HTTP 206 for range {start}-{end}, got {rresp.status}.")
+                    renc = (rresp.getheader("Content-Encoding") or "").strip().lower()
+                    if renc not in ("", "identity"):
+                        raise _DownloadIntegrityError(f"Unexpected Content-Encoding '{renc}' for range {start}-{end}.")
+                    rcr = (rresp.getheader("Content-Range") or "").strip().lower()
+                    expected_cr = f"bytes {start}-{end}/{total}"
+                    if rcr != expected_cr:
+                        raise _DownloadIntegrityError(f"Content-Range mismatch for range {start}-{end}: got '{rcr}'.")
                     with open(cpath, "wb", buffering=524_288) as out:
                         while True:
                             buf = rresp.read(524_288)
@@ -830,6 +921,7 @@ def _download_file(
     expected_size: int = 0,
     validator: Callable[[Path], None] | None = None,
     parallel_threshold: int = 8 * 1024 * 1024,
+    allowed_hosts: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     part_path = dest.with_suffix(dest.suffix + ".part")
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -845,14 +937,16 @@ def _download_file(
             done = 0
 
             if attempt == 0 and expected_size >= parallel_threshold > 0 and expected_size <= max_bytes:
+                par_kw: dict[str, Any] = {"headers": headers, "timeout": timeout}
+                if allowed_hosts is not None:
+                    par_kw["allowed_hosts"] = allowed_hosts
                 par = _try_parallel_range_download(
                     url,
                     part_path,
                     expected_size,
                     max_bytes,
                     log_cb,
-                    headers=headers,
-                    timeout=timeout,
+                    **par_kw,
                 )
                 if par is not None:
                     done, actual_sha = par
@@ -860,7 +954,10 @@ def _download_file(
                     used_parallel = True
 
             if not used_parallel:
-                final_url, conn, resp = _open_pinned_https(url, method="GET", headers=headers, timeout=timeout)
+                get_kw: dict[str, Any] = {"method": "GET", "headers": headers, "timeout": timeout}
+                if allowed_hosts is not None:
+                    get_kw["allowed_hosts"] = allowed_hosts
+                final_url, conn, resp = _open_pinned_https(url, **get_kw)
                 try:
                     try:
                         total = int(resp.getheader("Content-Length") or 0)
@@ -948,7 +1045,7 @@ def _download_file(
 class ToolManager:
     """Manages installation state, background install queue, updates, and logs."""
 
-    def __init__(self, data_dir: Path, key_store: Any = None) -> None:
+    def __init__(self, data_dir: Path, key_store: Any = None, security: Any = None) -> None:
         self.data_dir = data_dir
         self.tools_dir = data_dir / "tools"
         self.cache_dir = data_dir / "cache"
@@ -956,6 +1053,7 @@ class ToolManager:
         self.uv_cache_dir = self.cache_dir / "uv"
         self.state_file = data_dir / "tool_state.json"
         self.key_store = key_store
+        self.security = security
         self.tools_dir.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
         self._state: dict[str, dict[str, Any]] = {}
@@ -971,6 +1069,13 @@ class ToolManager:
         self._stop_event = threading.Event()
         self._load_state()
         self._ensure_workers(2)
+
+    def _strict_checksums_enabled(self) -> bool:
+        if self.security is None:
+            return False
+        if hasattr(self.security, "is_strict_checksums_enabled"):
+            return bool(self.security.is_strict_checksums_enabled())
+        return False
 
     def _github_headers(self) -> dict[str, str]:
         hdrs = {"Accept": "application/vnd.github+json"}
@@ -1218,8 +1323,8 @@ class ToolManager:
         if not tool or tool.install_type == "builtin":
             return False
         with self._lock:
-            if tool_id in self._active:
-                raise RuntimeError("Cannot uninstall while tool is actively installing.")
+            if tool_id in self._active or tool_id in self._queued:
+                raise RuntimeError("Cannot uninstall while tool is queued or actively installing.")
         target_dir = self.tools_dir / tool_id
         if target_dir.exists() and is_within(target_dir, self.tools_dir):
             remove_tree_robust(target_dir)
@@ -1290,17 +1395,13 @@ class ToolManager:
         env_extra: dict[str, str] | None = None,
     ) -> tuple[int, str]:
         self._append_log(tool_id, "$ " + " ".join(cmd))
-        env = os.environ.copy()
-        for secret_env in KEY_SPEC_MAP:
-            env.pop(secret_env, None)
-        env["PIP_DISABLE_PIP_VERSION_CHECK"] = "1"
-        env["PIP_NO_INPUT"] = "1"
-        env["PIP_PROGRESS_BAR"] = "off"
-        env.setdefault("PIP_CACHE_DIR", str(self.pip_cache_dir))
-        env["PYTHONUNBUFFERED"] = "1"
-        env["GIT_TERMINAL_PROMPT"] = "0"
+        extra_env = {
+            "PIP_CACHE_DIR": str(self.pip_cache_dir),
+            "PYTHONUNBUFFERED": "1",
+        }
         if env_extra:
-            env.update(env_extra)
+            extra_env.update(env_extra)
+        env = build_sanitized_env(extra=extra_env, allow_network=True, for_installer=True)
         proc = subprocess.Popen(
             cmd,
             cwd=str(cwd) if cwd else None,
@@ -1378,7 +1479,7 @@ class ToolManager:
             url = f"https://api.github.com/repos/{repo}/releases/tags/{urllib.parse.quote(tag, safe='')}"
         else:
             url = f"https://api.github.com/repos/{repo}/releases/latest"
-        raw = _http_get_bytes(url, headers=self._github_headers())
+        raw = _http_get_bytes(url, headers=self._github_headers(), allowed_hosts=GITHUB_DOWNLOAD_HOSTS)
         data = load_json_from_bytes(raw)
         if isinstance(data.get("assets"), list) and len(data["assets"]) > 0:
             with self._lock:
@@ -1390,7 +1491,13 @@ class ToolManager:
         import json
 
         url = f"https://api.github.com/repos/{repo}/releases?per_page=5"
-        raw = _http_get_bytes(url, headers=self._github_headers(), timeout=20, retries=1)
+        raw = _http_get_bytes(
+            url,
+            headers=self._github_headers(),
+            timeout=20,
+            retries=1,
+            allowed_hosts=GITHUB_DOWNLOAD_HOSTS,
+        )
         items = json.loads(raw.decode("utf-8", errors="replace"))
         if not isinstance(items, list):
             return []
@@ -1407,7 +1514,7 @@ class ToolManager:
             if tag
             else f"https://github.com/{repo}/releases/latest"
         )
-        final_url = _resolve_redirect_url(target_url, timeout=20)
+        final_url = _resolve_redirect_url(target_url, timeout=20, allowed_hosts=GITHUB_DOWNLOAD_HOSTS)
         parsed_final = urllib.parse.urlparse(final_url)
         if (parsed_final.scheme or "").lower() != "https" or (parsed_final.hostname or "").lower() != "github.com":
             raise RuntimeError(f"Unexpected release redirect host for {repo}.")
@@ -1458,11 +1565,17 @@ class ToolManager:
             assets_url,
             headers={"Accept": "text/html", "X-Requested-With": "XMLHttpRequest"},
             timeout=20,
+            allowed_hosts=GITHUB_DOWNLOAD_HOSTS,
         ).decode("utf-8", errors="replace")
         assets = _parse_release_hrefs(html)
         if not assets:
             try:
-                page_html = _http_get_bytes(final_url, headers={"Accept": "text/html"}, timeout=20).decode("utf-8", errors="replace")
+                page_html = _http_get_bytes(
+                    final_url,
+                    headers={"Accept": "text/html"},
+                    timeout=20,
+                    allowed_hosts=GITHUB_DOWNLOAD_HOSTS,
+                ).decode("utf-8", errors="replace")
                 assets = _parse_release_hrefs(page_html)
             except (OSError, http.client.HTTPException, RuntimeError, ValueError) as exc:
                 logger.debug("GitHub release page HTML fallback failed for %s: %s", repo, exc)
@@ -1546,11 +1659,13 @@ class ToolManager:
                             chosen = cand
                     except (OSError, http.client.HTTPException, RuntimeError, ValueError) as exc:
                         logger.debug("GitHub HTML release lookup failed for %s: %s", repo, exc)
+            used_direct_fallback = False
             if not chosen and spec.get("direct_fallback_urls"):
                 direct_url = (spec.get("direct_fallback_urls") or {}).get(f"{SYSTEM}_{normalized_arch()}")
                 if direct_url:
                     fname = urllib.parse.unquote(direct_url.rsplit("/", 1)[-1])
                     chosen = {"name": fname, "browser_download_url": direct_url}
+                    used_direct_fallback = True
                     self._append_log(tool.id, "Release listing returned no matching asset; trying official direct release URL...")
             if not chosen:
                 names = ", ".join(a.get("name", "") for a in assets[:8])
@@ -1569,14 +1684,29 @@ class ToolManager:
                 expected_size = int(chosen.get("size") or 0)
             except (TypeError, ValueError):
                 expected_size = 0
-            expected_sha256 = _parse_sha256_digest(chosen.get("digest"))
-            checksum_source = "github_digest" if expected_sha256 else ""
+            pinned_sha = _lookup_pinned_sha256(spec, safe_asset_name)
+            if used_direct_fallback and self._strict_checksums_enabled() and not pinned_sha:
+                raise RuntimeError(
+                    f"Strict checksum policy blocked {tool.name}: direct fallback URL has no pinned SHA-256 for {safe_asset_name}."
+                )
+            if pinned_sha:
+                expected_sha256 = pinned_sha
+                checksum_source = "pinned_sha256"
+            else:
+                expected_sha256 = _parse_sha256_digest(chosen.get("digest"))
+                checksum_source = "github_digest" if expected_sha256 else ""
             if not expected_sha256:
                 cs_asset, is_single = _find_checksum_asset(assets, safe_asset_name)
                 cs_url = str((cs_asset or {}).get("browser_download_url") or "")
                 if cs_url:
                     try:
-                        raw_cs = _http_get_bytes(cs_url, timeout=15, retries=1, max_bytes=512 * 1024)
+                        raw_cs = _http_get_bytes(
+                            cs_url,
+                            timeout=15,
+                            retries=1,
+                            max_bytes=512 * 1024,
+                            allowed_hosts=GITHUB_DOWNLOAD_HOSTS,
+                        )
                         parsed_sha = _extract_sha256_from_checksums(
                             raw_cs.decode("utf-8", errors="replace"),
                             safe_asset_name,
@@ -1585,8 +1715,15 @@ class ToolManager:
                         if parsed_sha:
                             expected_sha256 = parsed_sha
                             checksum_source = "checksums_asset"
+                        else:
+                            self._append_log(tool.id, f"[warn] Checksum asset did not contain a SHA-256 entry for {safe_asset_name}.")
                     except (OSError, http.client.HTTPException, RuntimeError, ValueError) as exc:
+                        self._append_log(tool.id, f"[warn] Checksum asset fetch failed for {safe_asset_name}: {exc}")
                         logger.debug("Checksum asset fetch failed for %s: %s", tool.id, exc)
+            if self._strict_checksums_enabled() and not expected_sha256:
+                raise RuntimeError(
+                    f"Strict checksum policy blocked {tool.name}: no verified SHA-256 checksum available for {safe_asset_name}."
+                )
 
             extract_kwargs: dict[str, Any] = {}
             if spec.get("max_extracted_bytes"):
@@ -1608,6 +1745,7 @@ class ToolManager:
                         expected_sha256=expected_sha256,
                         expected_size=expected_size,
                         validator=_verify_archive_structure,
+                        allowed_hosts=GITHUB_DOWNLOAD_HOSTS,
                     )
                     if expected_sha256:
                         self._append_log(tool.id, f"Verified SHA-256 checksum ({checksum_source}).")
@@ -1667,6 +1805,8 @@ class ToolManager:
                 "archive_sha256": str((dl_meta or {}).get("sha256") or ""),
             }
         except Exception as primary_exc:
+            if self._strict_checksums_enabled():
+                raise primary_exc
             if spec.get("prefer_system_fallback"):
                 sys_exe = shutil.which(exe_name) or shutil.which(exe_name.replace(".exe", ""))
                 if sys_exe:
@@ -1717,7 +1857,14 @@ class ToolManager:
             if sys_exif:
                 ver = ""
                 try:
-                    proc = subprocess.run([sys_exif, "-ver"], capture_output=True, text=True, timeout=5)
+                    proc = subprocess.run(
+                        [sys_exif, "-ver"],
+                        capture_output=True,
+                        text=True,
+                        timeout=5,
+                        env=build_sanitized_env(allow_network=False),
+                        **run_hidden_kwargs(),
+                    )
                     if proc.returncode == 0:
                         ver = proc.stdout.strip()
                 except (OSError, subprocess.SubprocessError) as exc:
@@ -1736,14 +1883,18 @@ class ToolManager:
                 ver = pinned_ver
                 self._append_log(tool.id, f"Installing pinned ExifTool {ver}...")
             else:
-                ver = _http_get_bytes("https://exiftool.org/ver.txt", timeout=15).decode("utf-8", errors="replace").strip()
+                ver = _http_get_bytes("https://exiftool.org/ver.txt", timeout=15, allowed_hosts=EXIFTOOL_DOWNLOAD_HOSTS).decode("utf-8", errors="replace").strip()
                 if not re.match(r"^\d+\.\d+$", ver):
                     raise RuntimeError("Could not determine latest ExifTool version.")
+            tar_name = f"Image-ExifTool-{ver}.tar.gz"
+            pinned_sha = _lookup_pinned_sha256(spec, tar_name)
+            if self._strict_checksums_enabled() and not pinned_sha:
+                raise RuntimeError(f"Strict checksum policy blocked {tool.name}: no pinned SHA-256 configured for {tar_name}.")
             candidates = [
-                f"https://sourceforge.net/projects/exiftool/files/Image-ExifTool-{ver}.tar.gz/download",
-                f"https://exiftool.org/Image-ExifTool-{ver}.tar.gz",
+                f"https://sourceforge.net/projects/exiftool/files/{tar_name}/download",
+                f"https://exiftool.org/{tar_name}",
             ]
-            tar_path = install_dir / f"Image-ExifTool-{ver}.tar.gz"
+            tar_path = install_dir / tar_name
             extract_dir = install_dir / "app"
             last_err: Exception | None = None
             for dl_url in candidates:
@@ -1753,7 +1904,9 @@ class ToolManager:
                         dl_url,
                         tar_path,
                         lambda m: self._append_log(tool.id, m),
+                        expected_sha256=pinned_sha,
                         validator=_verify_archive_structure,
+                        allowed_hosts=EXIFTOOL_DOWNLOAD_HOSTS,
                     )
                     _safe_extract_archive(tar_path, extract_dir)
                     tar_path.unlink(missing_ok=True)
@@ -1775,7 +1928,7 @@ class ToolManager:
                 "executable": str(exe_path),
                 "python": "",
                 "src_dir": str(exe_path.parent),
-                "checksum_source": "archive_crc",
+                "checksum_source": "pinned_sha256" if pinned_sha else "archive_crc",
             }
 
         # Windows standalone ZIP
@@ -1790,7 +1943,7 @@ class ToolManager:
         else:
             self._append_log(tool.id, "Checking latest ExifTool Windows package at exiftool.org...")
             try:
-                html = _http_get_bytes("https://exiftool.org/", timeout=20).decode("utf-8", errors="replace")
+                html = _http_get_bytes("https://exiftool.org/", timeout=20, allowed_hosts=EXIFTOOL_DOWNLOAD_HOSTS).decode("utf-8", errors="replace")
                 sf_matches = re.findall(
                     rf'href=["\'](https://sourceforge\.net/projects/exiftool/files/exiftool-(\d+\.\d+)_{arch}\.zip/download)["\']',
                     html,
@@ -1804,17 +1957,22 @@ class ToolManager:
 
             if not version:
                 try:
-                    ver_txt = _http_get_bytes("https://exiftool.org/ver.txt", timeout=15).decode("utf-8", errors="replace").strip()
+                    ver_txt = _http_get_bytes("https://exiftool.org/ver.txt", timeout=15, allowed_hosts=EXIFTOOL_DOWNLOAD_HOSTS).decode("utf-8", errors="replace").strip()
                     if re.match(r"^\d+\.\d+$", ver_txt):
                         version = ver_txt
                 except Exception as exc:
                     self._append_log(tool.id, f"ver.txt lookup failed ({exc}).")
 
+        win_zip_name = f"exiftool-{version}_{arch}.zip" if version else ""
+        pinned_sha = _lookup_pinned_sha256(spec, win_zip_name) if win_zip_name else ""
+        if self._strict_checksums_enabled() and not pinned_sha:
+            raise RuntimeError(f"Strict checksum policy blocked {tool.name}: no pinned SHA-256 configured for {win_zip_name or 'Windows ZIP'}.")
+
         if version:
-            sf_url = f"https://sourceforge.net/projects/exiftool/files/exiftool-{version}_{arch}.zip/download"
+            sf_url = f"https://sourceforge.net/projects/exiftool/files/{win_zip_name}/download"
             if sf_url not in candidates:
                 candidates.append(sf_url)
-            candidates.append(f"https://exiftool.org/exiftool-{version}_{arch}.zip")
+            candidates.append(f"https://exiftool.org/{win_zip_name}")
 
         if not candidates:
             raise RuntimeError("Could not locate ExifTool Windows ZIP URL on exiftool.org.")
@@ -1829,7 +1987,9 @@ class ToolManager:
                     dl_url,
                     zip_path,
                     lambda m: self._append_log(tool.id, m),
+                    expected_sha256=pinned_sha,
                     validator=_verify_archive_structure,
+                    allowed_hosts=EXIFTOOL_DOWNLOAD_HOSTS,
                 )
                 self._append_log(tool.id, "Extracting ExifTool archive...")
                 _safe_extract_zip(zip_path, extract_dir)
@@ -1866,7 +2026,7 @@ class ToolManager:
             "executable": str(exe_path),
             "python": "",
             "src_dir": str(exe_path.parent),
-            "checksum_source": "archive_crc",
+            "checksum_source": "pinned_sha256" if pinned_sha else "archive_crc",
         }
 
     def _create_venv(self, tool_id: str, venv_dir: Path, prefer_older: bool = False, *, py_base: str | None = None) -> Path:
@@ -1911,6 +2071,8 @@ class ToolManager:
         py_ver = _python_minor_version(py_base)
         pin = resolve_tool_pin(spec, py_version=py_ver)
         pinned_ver = _validate_pin_version(pin["version"]) if pin["version"] else ""
+        if self._strict_checksums_enabled() and not pinned_ver:
+            raise RuntimeError(f"Strict checksum policy blocked {tool.name}: package version must be pinned.")
         pkg_spec = f"{package}=={pinned_ver}" if pinned_ver else package
 
         venv_py = self._create_venv(tool.id, venv_dir, py_base=py_base)
@@ -1959,6 +2121,7 @@ class ToolManager:
                 capture_output=True,
                 text=True,
                 timeout=10,
+                env=build_sanitized_env(allow_network=False),
                 **run_hidden_kwargs(),
             )
             for line in proc.stdout.splitlines():
@@ -1980,32 +2143,46 @@ class ToolManager:
         remove_tree_robust(install_dir)
         install_dir.mkdir(parents=True, exist_ok=True)
 
+        repo_url = _validate_git_repo_url(spec["repo_url"])
         py_base = find_best_python(prefer_older=bool(spec.get("prefer_older_python")))
         py_ver = _python_minor_version(py_base)
         pin = resolve_tool_pin(spec, py_version=py_ver)
         pinned_ref = _validate_git_ref(pin["ref"]) if pin["ref"] else ""
         pinned_commit = _validate_git_commit(pin["commit"]) if pin["commit"] else ""
-        git_prefix = [git_exe, "-c", "core.longpaths=true"] if IS_WINDOWS else [git_exe]
+        if self._strict_checksums_enabled() and not pinned_commit:
+            raise RuntimeError(f"Strict checksum policy blocked {tool.name}: an exact 40-hex commit pin is required.")
+        git_prefix = [
+            git_exe,
+            "-c", "protocol.file.allow=never",
+            "-c", "protocol.ext.allow=never",
+            "-c", "core.fsmonitor=false",
+            "-c", "core.symlinks=false",
+            "-c", "submodule.recurse=false",
+            "-c", f"core.hooksPath={os.devnull}",
+            "-c", "credential.helper=",
+        ]
+        if IS_WINDOWS:
+            git_prefix.extend(["-c", "core.longpaths=true"])
 
         last_err = ""
         rc = 1
         for attempt in range(2):
             if pinned_ref:
-                self._append_log(tool.id, f"Cloning {spec['repo_url']} at pinned ref {pinned_ref} (--depth 1)...")
-                clone_cmd = [*git_prefix, "clone", "--depth", "1", "--branch", pinned_ref, "--single-branch", "--", spec["repo_url"], str(src_dir)]
+                self._append_log(tool.id, f"Cloning {repo_url} at pinned ref {pinned_ref} (--depth 1)...")
+                clone_cmd = [*git_prefix, "clone", "--depth", "1", "--branch", pinned_ref, "--single-branch", "--", repo_url, str(src_dir)]
                 rc, last_err = self._run_cmd(tool.id, clone_cmd, timeout=240)
             elif pinned_commit:
-                self._append_log(tool.id, f"Fetching {spec['repo_url']} at pinned commit {pinned_commit[:12]} (--depth 1)...")
-                rc, last_err = self._run_cmd(tool.id, [git_exe, "init", str(src_dir)], timeout=60)
+                self._append_log(tool.id, f"Fetching {repo_url} at pinned commit {pinned_commit[:12]} (--depth 1)...")
+                rc, last_err = self._run_cmd(tool.id, [*git_prefix, "init", str(src_dir)], timeout=60)
                 if rc == 0:
-                    rc, last_err = self._run_cmd(tool.id, [git_exe, "-C", str(src_dir), "remote", "add", "origin", spec["repo_url"]], timeout=60)
+                    rc, last_err = self._run_cmd(tool.id, [*git_prefix, "-C", str(src_dir), "remote", "add", "origin", repo_url], timeout=60)
                 if rc == 0:
                     rc, last_err = self._run_cmd(tool.id, [*git_prefix, "-C", str(src_dir), "fetch", "--depth", "1", "origin", pinned_commit], timeout=240)
                 if rc == 0:
                     rc, last_err = self._run_cmd(tool.id, [*git_prefix, "-C", str(src_dir), "checkout", "--detach", "FETCH_HEAD"], timeout=120)
             else:
-                self._append_log(tool.id, f"Cloning {spec['repo_url']} (--depth 1)...")
-                clone_cmd = [*git_prefix, "clone", "--depth", "1", "--single-branch", "--", spec["repo_url"], str(src_dir)]
+                self._append_log(tool.id, f"Cloning {repo_url} (--depth 1)...")
+                clone_cmd = [*git_prefix, "clone", "--depth", "1", "--single-branch", "--", repo_url, str(src_dir)]
                 rc, last_err = self._run_cmd(tool.id, clone_cmd, timeout=240)
             if rc == 0:
                 break
@@ -2019,10 +2196,11 @@ class ToolManager:
         full_commit = ""
         try:
             cproc = subprocess.run(
-                [git_exe, "-C", str(src_dir), "rev-parse", "HEAD"],
+                [*git_prefix, "-C", str(src_dir), "rev-parse", "HEAD"],
                 capture_output=True,
                 text=True,
                 timeout=10,
+                env=build_sanitized_env(allow_network=False),
                 **run_hidden_kwargs(),
             )
             if cproc.returncode == 0 and cproc.stdout.strip():
@@ -2036,6 +2214,15 @@ class ToolManager:
                     f"Pinned commit mismatch for {tool.name}: got {full_commit[:12] or 'unknown'}, expected {pinned_commit[:12]}."
                 )
             self._append_log(tool.id, f"Verified pinned commit {pinned_commit[:12]}.")
+
+        if src_dir.is_dir():
+            src_root = src_dir.resolve()
+            for item in src_dir.rglob("*"):
+                if item.is_symlink() and not is_within(item.resolve(), src_root):
+                    raise RuntimeError(f"Unsafe symlink escaping repository detected in {tool.name}: {item.name}")
+            entry_cfg = spec.get("entry_script", "")
+            if entry_cfg and (src_dir / entry_cfg).is_symlink():
+                raise RuntimeError(f"Refusing symlinked entry script in {tool.name}: {entry_cfg}")
 
         version_label = pinned_ref or (full_commit[:7] if full_commit else "latest")
 
@@ -2053,6 +2240,10 @@ class ToolManager:
                     timeout=480,
                 )
                 if rc != 0:
+                    if self._strict_checksums_enabled():
+                        raise RuntimeError(
+                            f"Strict checksum policy blocked unpinned dependency fallback for {tool.name} (exit {rc}): {last_err}"
+                        )
                     self._append_log(tool.id, "Pinned requirements failed; retrying with unpinned package names...")
                     relaxed = self._relax_requirements(req_file)
                     relaxed_path = install_dir / "requirements_relaxed.txt"
@@ -2101,6 +2292,7 @@ class ToolManager:
             "python": str(venv_py),
             "src_dir": str(src_dir),
             "commit": full_commit,
+            "checksum_source": "git_commit_sha" if pinned_commit else "venv_module",
         }
 
     def _relax_requirements(self, req_file: Path) -> list[str]:
@@ -2146,24 +2338,54 @@ class ToolManager:
             "src_dir": "",
         }
 
-    def _verify_installed_tool(self, tool: ToolSpec, info: dict[str, Any]) -> dict[str, Any]:
+    def _verify_installed_tool(
+        self,
+        tool: ToolSpec,
+        info: dict[str, Any],
+        *,
+        record_baseline: bool = False,
+    ) -> dict[str, Any]:
         spec = tool.install_spec
+        is_system = info.get("version") == "system"
         if tool.install_type in ("github_release_zip", "go_install", "exiftool_zip"):
             exe_str = str(info.get("executable") or "")
             if not exe_str:
                 raise RuntimeError(f"{tool.name} executable path is missing.")
-            sha = _verify_executable_file(Path(exe_str))
-            bin_dir = Path(exe_str).parent
+            exe_path = Path(exe_str)
+            if not is_system and exe_path.is_symlink():
+                raise RuntimeError(f"{tool.name} executable must not be a symlink: {exe_path.name}")
+            sha = _verify_executable_file(exe_path)
+            recorded_sha = _parse_sha256_digest(info.get("binary_sha256"))
+            if not record_baseline and recorded_sha and not hmac.compare_digest(sha, recorded_sha):
+                raise RuntimeError(
+                    f"{tool.name} binary integrity check failed (SHA-256 mismatch — file modified after install). Reinstall from Downloads."
+                )
+            bin_dir = exe_path.parent
+            raw_extras = info.get("extra_binary_sha256")
+            recorded_extras: dict[str, Any] = raw_extras if isinstance(raw_extras, dict) else {}
+            extra_hashes: dict[str, str] = {}
             for extra_name in spec.get("also_copy_exes") or []:
-                extra_path = bin_dir / exe_filename(extra_name)
-                if extra_path.exists():
-                    _verify_executable_file(extra_path)
-            return {
+                extra_file = exe_filename(extra_name)
+                extra_path = bin_dir / extra_file
+                if extra_path.exists() or extra_path.is_symlink():
+                    if not is_system and extra_path.is_symlink():
+                        raise RuntimeError(f"{tool.name} helper binary must not be a symlink: {extra_file}")
+                    extra_sha = _verify_executable_file(extra_path)
+                    rec_extra = _parse_sha256_digest(recorded_extras.get(extra_file))
+                    if not record_baseline and rec_extra and not hmac.compare_digest(extra_sha, rec_extra):
+                        raise RuntimeError(
+                            f"{tool.name} helper binary {extra_file} integrity check failed (SHA-256 mismatch). Reinstall from Downloads."
+                        )
+                    extra_hashes[extra_file] = extra_sha
+            updated = {
                 **info,
                 "verified": True,
                 "verified_at": _now_iso(),
                 "binary_sha256": sha,
             }
+            if extra_hashes:
+                updated["extra_binary_sha256"] = extra_hashes
+            return updated
         if tool.install_type in ("pypi_venv", "git_venv"):
             py_str = str(info.get("python") or "")
             if not py_str:
@@ -2177,10 +2399,19 @@ class ToolManager:
                     raise RuntimeError(f"{tool.name} entry executable missing or empty: {ep.name}")
             entry_script = spec.get("entry_script", "")
             src_str = str(info.get("src_dir") or "")
+            entry_sha = ""
             if entry_script:
                 es = Path(src_str) / entry_script if src_str else Path(entry_script)
+                if es.is_symlink():
+                    raise RuntimeError(f"{tool.name} entry script must not be a symlink: {entry_script}")
                 if not es.is_file() or es.stat().st_size <= 0:
                     raise RuntimeError(f"{tool.name} entry script missing or empty: {entry_script}")
+                entry_sha = _sha256_file(es)
+                recorded_es = _parse_sha256_digest(info.get("entry_script_sha256"))
+                if not record_baseline and recorded_es and not hmac.compare_digest(entry_sha, recorded_es):
+                    raise RuntimeError(
+                        f"{tool.name} entry script integrity check failed (SHA-256 mismatch — file modified after install). Reinstall from Downloads."
+                    )
             mod_name = str(spec.get("module") or "").strip()
             if mod_name:
                 has_mod = _venv_has_module_fast(py_path, mod_name)
@@ -2190,6 +2421,7 @@ class ToolManager:
                             [str(py_path), "-c", "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec(sys.argv[1]) else 1)", mod_name],
                             capture_output=True,
                             timeout=10,
+                            env=build_sanitized_env(allow_network=False),
                             **run_hidden_kwargs(),
                         )
                         has_mod = proc.returncode == 0
@@ -2197,13 +2429,88 @@ class ToolManager:
                         has_mod = False
                 if not has_mod:
                     raise RuntimeError(f"{tool.name} module '{mod_name}' is missing in its isolated venv.")
-            return {
+            updated = {
                 **info,
                 "verified": True,
                 "verified_at": _now_iso(),
                 "checksum_source": info.get("checksum_source") or "venv_module",
             }
+            if entry_sha:
+                updated["entry_script_sha256"] = entry_sha
+            return updated
         return {**info, "verified": True, "verified_at": _now_iso()}
+
+    def verify_before_run(self, tool_id: str) -> dict[str, Any]:
+        """Fail-closed tamper and containment check invoked before executing an installed tool."""
+        tool = get_tool(tool_id)
+        if not tool:
+            raise ValueError(f"Unknown tool: {tool_id}")
+        cur = self.get_status(tool_id)
+        if tool.install_type == "builtin":
+            return cur
+        if cur.get("status") != "installed":
+            raise RuntimeError(f"{tool.name} is not installed yet. Install it first from the tool page or Downloads tab.")
+
+        def _mark_tampered(msg: str) -> None:
+            with self._lock:
+                self._state[tool_id] = {**self._state.get(tool_id, {}), "status": "failed", "verified": False, "error": msg}
+                self._save_state()
+                failed_state = dict(self._state[tool_id])
+            self._broadcast({"type": "install_state", "tool_id": tool_id, "state": failed_state})
+            raise RuntimeError(msg)
+
+        is_system = cur.get("version") == "system"
+        tool_root = (self.tools_dir / tool.id).resolve()
+        exe_str = str(cur.get("executable") or "")
+        exe_path = Path(exe_str) if exe_str else None
+        spec = tool.install_spec
+        entry_script = str(spec.get("entry_script") or "")
+        src_str = str(cur.get("src_dir") or "")
+        es_path = (Path(src_str) / entry_script if src_str else Path(entry_script)) if entry_script else None
+
+        if not is_system and tool_root.exists():
+            if tool.install_type in ("github_release_zip", "go_install", "exiftool_zip") and exe_path is not None:
+                if exe_path.is_symlink() or not is_within(exe_path, tool_root):
+                    _mark_tampered(f"{tool.name} executable escapes its isolated tool directory or is a symlink.")
+            if es_path is not None:
+                if es_path.is_symlink() or not is_within(es_path, tool_root):
+                    _mark_tampered(f"{tool.name} entry script escapes its isolated tool directory or is a symlink.")
+
+        recorded_bin = _parse_sha256_digest(cur.get("binary_sha256"))
+        if recorded_bin:
+            if exe_path is None or exe_path.is_symlink() or not exe_path.is_file():
+                _mark_tampered(f"{tool.name} executable is missing or replaced with a symlink. Reinstall from Downloads.")
+            assert_exe = exe_path
+            if assert_exe is not None and not hmac.compare_digest(_sha256_file(assert_exe), recorded_bin):
+                _mark_tampered(
+                    f"{tool.name} binary integrity check failed (SHA-256 mismatch — file modified after install). Reinstall from Downloads."
+                )
+
+        recorded_extras = cur.get("extra_binary_sha256")
+        if isinstance(recorded_extras, dict) and exe_path is not None:
+            for extra_name, raw_hash in recorded_extras.items():
+                want_hash = _parse_sha256_digest(raw_hash)
+                if not want_hash:
+                    continue
+                extra_path = exe_path.parent / str(extra_name)
+                if extra_path.is_symlink() or not extra_path.is_file() or not hmac.compare_digest(_sha256_file(extra_path), want_hash):
+                    _mark_tampered(
+                        f"{tool.name} helper binary {extra_name} integrity check failed (SHA-256 mismatch). Reinstall from Downloads."
+                    )
+
+        recorded_es = _parse_sha256_digest(cur.get("entry_script_sha256"))
+        if recorded_es:
+            if es_path is None or es_path.is_symlink() or not es_path.is_file() or not hmac.compare_digest(_sha256_file(es_path), recorded_es):
+                _mark_tampered(
+                    f"{tool.name} entry script integrity check failed (SHA-256 mismatch — file modified after install). Reinstall from Downloads."
+                )
+
+        if self._strict_checksums_enabled() and not is_system:
+            if tool.install_type in ("github_release_zip", "go_install", "exiftool_zip") and not recorded_bin:
+                raise RuntimeError(f"{tool.name} has no recorded integrity baseline under strict checksum policy. Run Verify Files or Reinstall.")
+            if tool.install_type == "git_venv" and entry_script and not recorded_es:
+                raise RuntimeError(f"{tool.name} has no recorded integrity baseline under strict checksum policy. Run Verify Files or Reinstall.")
+        return cur
 
     def verify_installed(self, tool_id: str | None = None) -> dict[str, Any]:
         targets = [get_tool(tool_id)] if tool_id else list(TOOLS)
@@ -2230,6 +2537,9 @@ class ToolManager:
         if updates:
             with self._lock:
                 for tid, new_state in updates:
+                    cur_now = self._state.get(tid, {})
+                    if cur_now.get("status") != "installed" or tid in self._active or tid in self._queued:
+                        continue
                     self._state[tid] = new_state
                 self._save_state()
             self._broadcast({"type": "hello", "statuses": self.get_all_statuses()})
@@ -2250,7 +2560,7 @@ class ToolManager:
         else:
             raise RuntimeError(f"Unsupported install type: {t}")
         self._append_log(tool.id, "Verifying installed files...")
-        return self._verify_installed_tool(tool, info)
+        return self._verify_installed_tool(tool, info, record_baseline=True)
 
     def check_updates(self) -> dict[str, Any]:
         """Check upstream latest versions for GitHub Release tools and ExifTool concurrently."""
@@ -2267,7 +2577,7 @@ class ToolManager:
                     else:
                         raise
                 return tool.id, str(rel.get("tag_name") or ""), ""
-            ver = _http_get_bytes("https://exiftool.org/ver.txt", timeout=10).decode("utf-8", errors="replace").strip()
+            ver = _http_get_bytes("https://exiftool.org/ver.txt", timeout=10, allowed_hosts=EXIFTOOL_DOWNLOAD_HOSTS).decode("utf-8", errors="replace").strip()
             return tool.id, (ver if re.match(r"^\d+\.\d+$", ver) else ""), ""
 
         results: dict[str, tuple[str, str]] = {}

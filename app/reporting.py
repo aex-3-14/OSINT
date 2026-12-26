@@ -293,7 +293,13 @@ def _apply_template_filters(case_data: dict[str, Any], template: dict[str, Any])
 
     filtered: list[dict[str, Any]] = []
     for f in findings:
-        conf = float(f.get("confidence") or 0.0)
+        try:
+            raw_conf = f.get("confidence")
+            conf = float(raw_conf) if raw_conf not in (None, "") and not isinstance(raw_conf, bool) else 0.0
+            if not math.isfinite(conf):
+                conf = 0.0
+        except (TypeError, ValueError, OverflowError):
+            conf = 0.0
         # Apply minimum probability threshold only to AI-scored findings.
         if min_conf > 0 and f.get("is_ai_probability") and conf + 1e-9 < min_conf:
             continue

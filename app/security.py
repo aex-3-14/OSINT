@@ -481,6 +481,16 @@ def infer_target_kind(target: str) -> str:
         return "ip"
     if t.startswith("+") and _PHONE_RE.match(t):
         return "phone"
+    if t.startswith("[") and "]" in t:
+        return "host"
+    if ":" in t and not t.lower().startswith("user:"):
+        host_part, port_part = t.rsplit(":", 1)
+        if host_part and port_part.isdigit():
+            return "host"
+    if "/" in t and not t.startswith(("@", "+")):
+        first_seg = t.split("/", 1)[0].strip().lower()
+        if first_seg == "localhost" or "." in first_seg:
+            return "host"
     if "." in t or t.lower() == "localhost":
         return "domain"
     return "username"
@@ -521,6 +531,7 @@ class SecurityPolicyStore:
         "allowlist_enabled": False,
         "allowlist": [],
         "resolve_dns": True,
+        "require_verified_checksums": False,
     }
 
     def __init__(self, path: Path) -> None:
@@ -541,6 +552,7 @@ class SecurityPolicyStore:
             "allowlist_enabled": False,
             "allowlist": [],
             "resolve_dns": True,
+            "require_verified_checksums": False,
         }
 
     def _merge_loaded(self, raw: dict[str, Any]) -> None:
@@ -556,6 +568,7 @@ class SecurityPolicyStore:
         self._data["private_lab_enabled_at"] = str(raw.get("private_lab_enabled_at") or "")
         self._data["allowlist_enabled"] = bool(raw.get("allowlist_enabled", False))
         self._data["resolve_dns"] = bool(raw.get("resolve_dns", True))
+        self._data["require_verified_checksums"] = bool(raw.get("require_verified_checksums", False))
         if isinstance(raw.get("allowed_private_cidrs"), list):
             clean: list[str] = []
             for item in raw["allowed_private_cidrs"]:
@@ -603,6 +616,7 @@ class SecurityPolicyStore:
                     {"value": x, "kind": classify_rule(x)} for x in self._data["allowlist"]
                 ],
                 "resolve_dns": bool(self._data["resolve_dns"]),
+                "require_verified_checksums": bool(self._data["require_verified_checksums"]),
             }
 
     def accept_lawful_use(self, *, accepted: bool = True) -> dict[str, Any]:
@@ -646,6 +660,9 @@ class SecurityPolicyStore:
 
             if "resolve_dns" in patch:
                 self._data["resolve_dns"] = bool(patch["resolve_dns"])
+
+            if "require_verified_checksums" in patch:
+                self._data["require_verified_checksums"] = bool(patch["require_verified_checksums"])
 
             if "allowed_private_cidrs" in patch:
                 raw_list = patch["allowed_private_cidrs"]
@@ -717,6 +734,10 @@ class SecurityPolicyStore:
         with self._lock:
             lu = self._data["lawful_use"]
             return bool(lu.get("accepted") and lu.get("version") == LAWFUL_USE_VERSION)
+
+    def is_strict_checksums_enabled(self) -> bool:
+        with self._lock:
+            return bool(self._data.get("require_verified_checksums", False))
 
     def ensure_lawful_use(self) -> None:
         if not self.is_lawful_use_accepted():
@@ -976,7 +997,7 @@ class SecurityPolicyStore:
         if tool_id in ("dnsx", "httpx", "cdncheck"):
             lines = [ln.strip() for ln in str(params.get("targets") or "").splitlines() if ln.strip()]
             for ln in lines:
-                self.check_target(ln, "auto", check_lawful_use=False)
+                self.check_target(ln, "url" if "://" in ln else "host", check_lawful_use=False)
             return
         if tool_id in ("katana", "photon"):
             self.check_target(str(params.get("url") or ""), "url", check_lawful_use=False)
@@ -1176,8 +1197,15 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
             raw_sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         except OSError:
             pass
-        ssl_ctx: ssl.SSLContext = self._context
-        self.sock = ssl_ctx.wrap_socket(raw_sock, server_hostname=self.host)
+        ssl_ctx: ssl.SSLContext = self._context  # type: ignore[attr-defined]
+        try:
+            self.sock = ssl_ctx.wrap_socket(raw_sock, server_hostname=self.host)
+        except Exception:
+            try:
+                raw_sock.close()
+            except OSError:
+                pass
+            raise
 
 
 def _resolve_pinned_request(
@@ -1214,7 +1242,7 @@ def _resolve_pinned_request(
         path = ep["path"]
         pinned_ip = ep["pinned_ip"]
     else:
-        # Fallback validation when SecurityPolicyStore is not passed.
+        # Fallback validation when SecurityPolicyStore is not passed (e.g., isolated unit tests).
         ip_lit = _parse_ip(host)
         if ip_lit is not None:
             if is_non_public_ip(ip_lit):

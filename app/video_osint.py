@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import queue
 import re
 import sqlite3
@@ -22,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from .platform_utils import (
+    build_sanitized_env,
     is_within,
     load_json_safe,
     popen_kwargs,
@@ -68,12 +68,15 @@ def _run_interruptible(
     cwd: Path | None = None,
     timeout: float = 300.0,
     stop_ev: threading.Event | None = None,
+    allow_network: bool = True,
 ) -> tuple[int, str, str]:
     if stop_ev is not None and stop_ev.is_set():
         raise InterruptedError("Stopped by user.")
-    env = os.environ.copy()
-    env["PYTHONUNBUFFERED"] = "1"
-    env["NO_COLOR"] = "1"
+    env = build_sanitized_env(
+        extra={"PYTHONUNBUFFERED": "1", "NO_COLOR": "1"},
+        allow_network=allow_network,
+        allow_gpu=True,
+    )
     proc = subprocess.Popen(
         cmd,
         cwd=str(cwd) if cwd else None,
@@ -438,13 +441,14 @@ class VideoOsintManager:
             # 1) Optional URL download via yt-dlp
             if url:
                 self._update_job(job_id, lambda j: j["stages"].update({"download": "running"}))
-                yt_st = self.installer.get_status("yt-dlp")
+                yt_st = self.installer.verify_before_run("yt-dlp") if hasattr(self.installer, "verify_before_run") else self.installer.get_status("yt-dlp")
                 if yt_st.get("status") != "installed" or (not yt_st.get("executable") and not yt_st.get("python")):
                     msg = "yt-dlp is not installed."
                     self._update_job(job_id, lambda j: (j["stages"].update({"download": "failed"}), j["stage_errors"].update({"download": msg})))
                     raise RuntimeError(msg)
                 yt_cmd = [yt_st["executable"]] if yt_st.get("executable") else [yt_st["python"], "-m", "yt_dlp"]
                 yt_cmd.extend([
+                    "--ignore-config",
                     "--no-warnings",
                     "--no-playlist",
                     "--max-downloads", "1",
@@ -456,7 +460,7 @@ class VideoOsintManager:
                     "--",
                     url,
                 ])
-                rc, stdout, stderr = _run_interruptible(yt_cmd, cwd=media_dir, timeout=300.0, stop_ev=stop_ev)
+                rc, stdout, stderr = _run_interruptible(yt_cmd, cwd=media_dir, timeout=300.0, stop_ev=stop_ev, allow_network=True)
                 if rc != 0:
                     msg = (stderr or stdout).strip()[-300:] or f"yt-dlp exited with {rc}"
                     self._update_job(job_id, lambda j: (j["stages"].update({"download": "failed"}), j["stage_errors"].update({"download": msg})))
@@ -508,7 +512,7 @@ class VideoOsintManager:
 
             # 2) Keyframe extraction via FFmpeg
             if opts["extract_frames"] and not is_audio_only:
-                ff_st = self.installer.get_status("ffmpeg")
+                ff_st = self.installer.verify_before_run("ffmpeg") if hasattr(self.installer, "verify_before_run") else self.installer.get_status("ffmpeg")
                 if ff_st.get("status") != "installed" or not ff_st.get("executable"):
                     self._update_job(job_id, lambda j: (
                         j["stages"].update({"keyframes": "skipped", "geophoto": "skipped"}),
@@ -526,7 +530,7 @@ class VideoOsintManager:
                             "-frames:v", str(opts["max_frames"]),
                             "-q:v", "2", frame_pat,
                         ]
-                        rc, stdout, stderr = _run_interruptible(ff_cmd, cwd=frames_dir, timeout=180.0, stop_ev=stop_ev)
+                        rc, stdout, stderr = _run_interruptible(ff_cmd, cwd=frames_dir, timeout=180.0, stop_ev=stop_ev, allow_network=False)
                         frame_files = sorted(p for p in frames_dir.glob("frame_*.jpg") if p.is_file())
                         if rc != 0 and not frame_files:
                             raise RuntimeError((stderr or stdout).strip()[-280:] or f"FFmpeg exited {rc}")
@@ -584,7 +588,7 @@ class VideoOsintManager:
 
             # 4) Local transcription via faster-whisper
             if opts["run_whisper"]:
-                fw_st = self.installer.get_status("faster-whisper")
+                fw_st = self.installer.verify_before_run("faster-whisper") if hasattr(self.installer, "verify_before_run") else self.installer.get_status("faster-whisper")
                 if fw_st.get("status") != "installed" or not fw_st.get("python"):
                     self._update_job(job_id, lambda j: (
                         j["stages"].update({"whisper": "skipped"}),

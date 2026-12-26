@@ -12,7 +12,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from .platform_utils import run_hidden_kwargs
+from .platform_utils import build_sanitized_env, run_hidden_kwargs
 
 _HEX_HASH_RE = re.compile(r"^[0-9a-fA-F]+\Z")
 
@@ -21,7 +21,7 @@ def _hamming_hex(h1: str, h2: str) -> int:
     if not isinstance(h1, str) or not isinstance(h2, str):
         return 64
     s1, s2 = h1.strip(), h2.strip()
-    if not _HEX_HASH_RE.match(s1) or not _HEX_HASH_RE.match(s2):
+    if not _HEX_HASH_RE.match(s1) or not _HEX_HASH_RE.match(s2) or len(s1) != len(s2):
         return 64
     return (int(s1, 16) ^ int(s2, 16)).bit_count()
 
@@ -38,8 +38,8 @@ def compute_hashes_batch(paths: list[Path], py_exe: str, *, timeout: float = 90.
         "out = {}\n"
         "for p in paths:\n"
         "    try:\n"
-        "        img = Image.open(p)\n"
-        "        out[p] = {'phash': str(imagehash.phash(img)), 'dhash': str(imagehash.dhash(img)), 'size': f'{img.width}x{img.height}'}\n"
+        "        with Image.open(p) as img:\n"
+        "            out[p] = {'phash': str(imagehash.phash(img)), 'dhash': str(imagehash.dhash(img)), 'size': f'{img.width}x{img.height}'}\n"
         "    except Exception as exc:\n"
         "        out[p] = {'error': str(exc)[:120]}\n"
         "print('__IHASH__' + json.dumps(out))\n"
@@ -51,6 +51,7 @@ def compute_hashes_batch(paths: list[Path], py_exe: str, *, timeout: float = 90.
         encoding="utf-8",
         errors="replace",
         timeout=timeout,
+        env=build_sanitized_env(allow_network=False),
         **run_hidden_kwargs(),
     )
     marker = next((ln for ln in (proc.stdout or "").splitlines() if ln.startswith("__IHASH__")), "")
@@ -81,15 +82,12 @@ def cluster_images_by_hash(entries: list[dict[str, Any]], *, threshold: int = 10
         if ra != rb:
             parent[rb] = ra
 
-    pair_dists: dict[tuple[int, int], int] = {}
     for i in range(n):
         for j in range(i + 1, n):
             dp = _hamming_hex(valid[i]["phash"], valid[j]["phash"])
             dd = _hamming_hex(valid[i]["dhash"], valid[j]["dhash"])
-            dist = min(dp, dd)
-            if dist <= thr:
+            if min(dp, dd) <= thr:
                 union(i, j)
-                pair_dists[(i, j)] = dist
 
     groups: dict[int, list[int]] = {}
     for i in range(n):

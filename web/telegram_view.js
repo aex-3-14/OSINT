@@ -1220,15 +1220,18 @@ function renderResultsPanel(ctx, status, activeRun) {
           disabled: !status.config?.ai?.enabled || !allItems.length,
           title: status.config?.ai?.enabled ? "Manually synthesize results with BYOK/Ollama AI" : "Enable AI Synthesis in Connectors & AI first",
           text: "AI Summary",
-          onClick: async () => {
+          onClick: async (e) => {
+            const btn = e.currentTarget;
+            btn.disabled = true;
             try {
               toast("Running manual AI synthesis…", "info");
               const res = await api(`/api/telegram/runs/${activeRun.id}/synthesize`, { method: "POST", timeoutMs: 100000 });
               state.activeTelegramRun = res.run;
               toast("AI synthesis complete.", "ok");
               ctx.renderMain();
-            } catch (e) {
-              toast(e.message, "err");
+            } catch (err) {
+              toast(err.message, "err");
+              btn.disabled = false;
             }
           },
         }),

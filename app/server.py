@@ -33,7 +33,7 @@ from .probability import extract_entities_from_text
 from .reporting import ReportTemplateStore
 from .runner import RunManager
 from .scheduler import SchedulerManager
-from .secrets_store import KeyStore
+from .secrets_store import KeyStore, VaultError, VaultLockedError
 from .security import SecurityPolicyError, SecurityPolicyStore
 from .server_routes_cases import (
     dispatch_cases_delete,
@@ -59,7 +59,9 @@ from .workflows import WorkflowEngine
 
 logger = logging.getLogger(__name__)
 STATIC_DIR = Path(__file__).resolve().parent.parent / "web"
-__all__ = ["AppContext", "MAX_UPLOAD_BYTES", "OSINTRequestHandler", "QuietThreadingHTTPServer", "SettingsStore", "create_server", "make_handler"]
+__all__ = ["ALLOWED_BIND_HOSTS", "AppContext", "MAX_UPLOAD_BYTES", "OSINTRequestHandler", "QuietThreadingHTTPServer", "SettingsStore", "create_server", "make_handler"]
+# 0.0.0.0 is opt-in for container port forwarding to host 127.0.0.1.
+ALLOWED_BIND_HOSTS: tuple[str, ...] = ("127.0.0.1", "0.0.0.0")  # nosec B104
 _BENIGN_DISCONNECT_ERRORS = (ConnectionAbortedError, ConnectionResetError, BrokenPipeError, TimeoutError)
 _COMPRESSIBLE_CT_PREFIXES = ("text/", "application/json", "application/javascript", "image/svg+xml")
 _STATIC_CACHE_LOCK = threading.Lock()
@@ -138,7 +140,7 @@ class AppContext:
         self.settings = SettingsStore(data_dir / "settings.json")
         self.security = SecurityPolicyStore(data_dir / "security.json")
         self.keys = KeyStore(data_dir / "api_keys.json")
-        self.installer = ToolManager(data_dir, key_store=self.keys)
+        self.installer = ToolManager(data_dir, key_store=self.keys, security=self.security)
         self.installer.set_concurrency(self.settings.get().get("install_concurrency", 2))
         self.model_runtime = ModelRuntimeManager(data_dir / "model_runtime.json")
         self.storage = SQLiteStore(data_dir / "osint.db")
@@ -180,6 +182,7 @@ class AppContext:
             cases=self.cases,
             security=self.security,
         )
+        self.keys.set_on_change(self._on_vault_changed)
         self.geophoto = GeoPhotoManager(
             data_dir,
             self.installer,
@@ -199,6 +202,9 @@ class AppContext:
             on_complete=self._on_video_complete,
             storage=self.storage,
         )
+
+    def _on_vault_changed(self, vault_status: dict[str, Any]) -> None:
+        self.scheduler._broadcast({"type": "vault_updated", "vault": vault_status})
 
     def _on_video_complete(self, job: dict[str, Any]) -> None:
         cid = str(job.get("case_id") or "")
@@ -287,11 +293,12 @@ class AppContext:
                         m_coord = re.search(r"\((-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)\)", val)
                         if m_coord:
                             lat, lon = float(m_coord.group(1)), float(m_coord.group(2))
-                            entry["links"] = {
-                                "openstreetmap": f"https://www.openstreetmap.org/?mlat={lat:.5f}&mlon={lon:.5f}#map=15/{lat:.5f}/{lon:.5f}",
-                                "google_maps": f"https://www.google.com/maps?q={lat:.5f},{lon:.5f}",
-                                "bing_maps": f"https://www.bing.com/maps?cp={lat:.5f}~{lon:.5f}&lvl=15",
-                            }
+                            if -90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0:
+                                entry["links"] = {
+                                    "openstreetmap": f"https://www.openstreetmap.org/?mlat={lat:.5f}&mlon={lon:.5f}#map=15/{lat:.5f}/{lon:.5f}",
+                                    "google_maps": f"https://www.google.com/maps?q={lat:.5f},{lon:.5f}",
+                                    "bing_maps": f"https://www.bing.com/maps?cp={lat:.5f}~{lon:.5f}&lvl=15",
+                                }
                     extracted_findings.append(entry)
                     continue
                 m_ext = re.match(r"^External URL:\s*(https?://\S+)", s, re.I)
@@ -479,6 +486,7 @@ class AppContext:
         self.aggregator.shutdown()
         self.runner.shutdown()
         self.installer.shutdown()
+        self.keys.shutdown()
         self.storage.close()
 
 
@@ -498,7 +506,7 @@ class OSINTRequestHandler(BaseHTTPRequestHandler):
                 return
             raise
 
-    def log_message(self, format: str, *args: Any) -> None:
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
         pass
 
     def _safe_write(self, data: bytes) -> bool:
@@ -507,6 +515,19 @@ class OSINTRequestHandler(BaseHTTPRequestHandler):
             return True
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
             return False
+
+    def _write_security_headers(self, hdrs: dict[str, str]) -> None:
+        self.send_header("X-Content-Type-Options", "nosniff")
+        if "Referrer-Policy" not in hdrs:
+            self.send_header("Referrer-Policy", "no-referrer")
+        if "X-Frame-Options" not in hdrs:
+            self.send_header("X-Frame-Options", "SAMEORIGIN")
+        if "Cross-Origin-Resource-Policy" not in hdrs:
+            self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        if "Permissions-Policy" not in hdrs:
+            self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
+        for k, v in hdrs.items():
+            self.send_header(k, v)
 
     def _send_bytes(
         self,
@@ -535,17 +556,42 @@ class OSINTRequestHandler(BaseHTTPRequestHandler):
                 self.send_header("Content-Encoding", "gzip")
                 self.send_header("Vary", "Accept-Encoding")
             self.send_header("Content-Length", str(len(send_body)))
-            self.send_header("X-Content-Type-Options", "nosniff")
-            if "Referrer-Policy" not in hdrs:
-                self.send_header("Referrer-Policy", "no-referrer")
-            if "X-Frame-Options" not in hdrs:
-                self.send_header("X-Frame-Options", "SAMEORIGIN")
-            for k, v in hdrs.items():
-                self.send_header(k, v)
+            self._write_security_headers(hdrs)
             self.end_headers()
             self._safe_write(send_body)
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
             pass
+
+    def _send_file(
+        self,
+        path: Path,
+        content_type: str,
+        status: int = 200,
+        extra_headers: dict[str, str] | None = None,
+    ) -> None:
+        try:
+            hdrs = extra_headers or {}
+            file_size = path.stat().st_size
+            with open(path, "rb") as fh:
+                self.send_response(status)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(file_size))
+                self._write_security_headers(hdrs)
+                self.end_headers()
+                sent = 0
+                while sent < file_size:
+                    chunk = fh.read(min(131_072, file_size - sent))
+                    if not chunk:
+                        break
+                    if not self._safe_write(chunk):
+                        return
+                    sent += len(chunk)
+                if sent < file_size:
+                    self.close_connection = True
+        except FileNotFoundError:
+            self._send_error_json("Not found.", status=404)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            self.close_connection = True
 
     def _send_json(self, payload: Any, status: int = 200) -> None:
         body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
@@ -596,7 +642,7 @@ class OSINTRequestHandler(BaseHTTPRequestHandler):
         raw_host = (self.headers.get("Host") or "").strip().lower()
         if ":" in raw_host:
             host, port_s = raw_host.rsplit(":", 1)
-            if not port_s.isdigit():
+            if not port_s.isdigit() or int(port_s) != self.ctx.port:
                 self._send_error_json("Forbidden host header.", status=403)
                 return False
         else:
@@ -604,6 +650,14 @@ class OSINTRequestHandler(BaseHTTPRequestHandler):
         if host not in ("127.0.0.1", "localhost"):
             self._send_error_json("Forbidden host header.", status=403)
             return False
+        return True
+
+    def _check_fetch_site(self, path: str) -> bool:
+        if path.startswith("/api/"):
+            sec_site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+            if sec_site == "cross-site":
+                self._send_error_json("Forbidden cross-site API request.", status=403)
+                return False
         return True
 
     def _check_origin(self) -> bool:
@@ -624,8 +678,8 @@ class OSINTRequestHandler(BaseHTTPRequestHandler):
                 return False
         return True
 
-    def _check_origin_and_csrf(self) -> bool:
-        if not self._check_host() or not self._check_origin():
+    def _check_origin_and_csrf(self, path: str = "") -> bool:
+        if not self._check_host() or not self._check_origin() or not self._check_fetch_site(path):
             return False
         token = self.headers.get("X-CSRF-Token") or ""
         if not secrets.compare_digest(token, self.ctx.csrf_token):
@@ -686,6 +740,8 @@ class OSINTRequestHandler(BaseHTTPRequestHandler):
         if self.headers.get("If-None-Match") == etag:
             self.send_response(304)
             self.send_header("ETag", etag)
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("X-Content-Type-Options", "nosniff")
             self.end_headers()
             return
         self._send_bytes(
@@ -696,7 +752,7 @@ class OSINTRequestHandler(BaseHTTPRequestHandler):
         )
 
     def _handle_sse(self) -> None:
-        if not self._check_host() or not self._check_origin():
+        if not self._check_host() or not self._check_origin() or not self._check_fetch_site("/api/events"):
             return
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -754,12 +810,14 @@ class OSINTRequestHandler(BaseHTTPRequestHandler):
     def _send_policy_error(self, exc: SecurityPolicyError) -> None:
         self._send_error_json(str(exc), status=exc.status, extra={"policy_blocked": True, "policy_code": exc.code, **exc.details})
 
-    def do_GET(self) -> None:
+    def do_GET(self) -> None:  # noqa: N802
         if not self._check_host():
             return
         try:
             parsed = urllib.parse.urlparse(self.path)
             path = parsed.path
+            if not self._check_fetch_site(path):
+                return
             for dispatcher in (dispatch_core_get, dispatch_cases_get, dispatch_media_get):
                 if dispatcher(self, self.ctx, path, parsed):
                     return
@@ -767,14 +825,23 @@ class OSINTRequestHandler(BaseHTTPRequestHandler):
                 self._send_error_json("API endpoint not found.", 404)
                 return
             self._serve_static(path)
-        except Exception as exc:
-            self._send_error_json(f"Internal server error: {exc}", status=500)
+        except SecurityPolicyError as exc:
+            self._send_policy_error(exc)
+        except VaultLockedError as exc:
+            self._send_error_json(str(exc), status=exc.status, extra={"vault_locked": True, "vault_code": exc.code})
+        except VaultError as exc:
+            self._send_error_json(str(exc), status=exc.status, extra={"vault_code": exc.code, **exc.extra})
+        except ValueError as exc:
+            self._send_error_json(str(exc), status=400)
+        except Exception:
+            logger.exception("Unhandled error on %s %s", self.command, self.path)
+            self._send_error_json("Internal server error.", status=500)
 
-    def do_POST(self) -> None:
+    def do_POST(self) -> None:  # noqa: N802
         self._body_consumed = False
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
-        if not self._check_origin_and_csrf():
+        if not self._check_origin_and_csrf(path):
             return
         try:
             for dispatcher in (dispatch_core_post, dispatch_cases_post, dispatch_media_post):
@@ -783,18 +850,23 @@ class OSINTRequestHandler(BaseHTTPRequestHandler):
             self._send_error_json("API endpoint not found.", 404)
         except SecurityPolicyError as exc:
             self._send_policy_error(exc)
+        except VaultLockedError as exc:
+            self._send_error_json(str(exc), status=exc.status, extra={"vault_locked": True, "vault_code": exc.code})
+        except VaultError as exc:
+            self._send_error_json(str(exc), status=exc.status, extra={"vault_code": exc.code, **exc.extra})
         except RuntimeError as exc:
             self._send_error_json(str(exc), status=409)
         except ValueError as exc:
             self._send_error_json(str(exc), status=400)
-        except Exception as exc:
-            self._send_error_json(str(exc), status=500)
+        except Exception:
+            logger.exception("Unhandled error on %s %s", self.command, self.path)
+            self._send_error_json("Internal server error.", status=500)
 
-    def do_PATCH(self) -> None:
+    def do_PATCH(self) -> None:  # noqa: N802
         self._body_consumed = False
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
-        if not self._check_origin_and_csrf():
+        if not self._check_origin_and_csrf(path):
             return
         try:
             body = self._read_json()
@@ -803,25 +875,41 @@ class OSINTRequestHandler(BaseHTTPRequestHandler):
             self._send_error_json("API endpoint not found.", 404)
         except SecurityPolicyError as exc:
             self._send_policy_error(exc)
+        except VaultLockedError as exc:
+            self._send_error_json(str(exc), status=exc.status, extra={"vault_locked": True, "vault_code": exc.code})
+        except VaultError as exc:
+            self._send_error_json(str(exc), status=exc.status, extra={"vault_code": exc.code, **exc.extra})
         except RuntimeError as exc:
             self._send_error_json(str(exc), status=409)
         except ValueError as exc:
             self._send_error_json(str(exc), status=400)
-        except Exception as exc:
-            self._send_error_json(str(exc), status=500)
+        except Exception:
+            logger.exception("Unhandled error on %s %s", self.command, self.path)
+            self._send_error_json("Internal server error.", status=500)
 
-    def do_DELETE(self) -> None:
+    def do_DELETE(self) -> None:  # noqa: N802
         try:
             parsed = urllib.parse.urlparse(self.path)
-            if not self._check_origin_and_csrf():
-                return
             path = parsed.path
+            if not self._check_origin_and_csrf(path):
+                return
             for dispatcher in (dispatch_cases_delete, dispatch_media_delete, dispatch_core_delete):
                 if dispatcher(self, self.ctx, path):
                     return
             self._send_error_json("Not found.", 404)
-        except Exception as exc:
-            self._send_error_json(str(exc), status=500)
+        except SecurityPolicyError as exc:
+            self._send_policy_error(exc)
+        except VaultLockedError as exc:
+            self._send_error_json(str(exc), status=exc.status, extra={"vault_locked": True, "vault_code": exc.code})
+        except VaultError as exc:
+            self._send_error_json(str(exc), status=exc.status, extra={"vault_code": exc.code, **exc.extra})
+        except RuntimeError as exc:
+            self._send_error_json(str(exc), status=409)
+        except ValueError as exc:
+            self._send_error_json(str(exc), status=400)
+        except Exception:
+            logger.exception("Unhandled error on %s %s", self.command, self.path)
+            self._send_error_json("Internal server error.", status=500)
 
 
 def make_handler(ctx: AppContext) -> type[OSINTRequestHandler]:
@@ -837,19 +925,27 @@ def create_server(
     port: int = 8787,
     *,
     auto_install_allowed: bool = False,
+    host: str = "127.0.0.1",
 ) -> tuple[QuietThreadingHTTPServer, AppContext]:
+    if host not in ALLOWED_BIND_HOSTS:
+        raise ValueError(f"Unsupported bind host: {host!r}. Allowed: {', '.join(ALLOWED_BIND_HOSTS)}.")
     chosen_port = port
+    candidates = (port, 8788, 8789, 8790, 0) if host == "127.0.0.1" else (port,)
     server: QuietThreadingHTTPServer | None = None
-    for cand in (port, 8788, 8789, 8790, 0):
+    for cand in candidates:
         try:
-            server = QuietThreadingHTTPServer(("127.0.0.1", cand), BaseHTTPRequestHandler)
+            server = QuietThreadingHTTPServer((host, cand), BaseHTTPRequestHandler)
             break
         except OSError:
             continue
     if server is None:
-        raise RuntimeError(f"Unable to bind local server on port {chosen_port}.")
+        raise RuntimeError(f"Unable to bind server on {host}:{chosen_port}.")
     server.daemon_threads = True
     chosen_port = server.server_address[1]
-    ctx = AppContext(data_dir, chosen_port, auto_install_allowed=auto_install_allowed)
+    try:
+        ctx = AppContext(data_dir, chosen_port, auto_install_allowed=auto_install_allowed)
+    except Exception:
+        server.server_close()
+        raise
     server.RequestHandlerClass = make_handler(ctx)
     return server, ctx

@@ -32,7 +32,15 @@ export function renderMonitorView(container, ctx, animate = false) {
     const toolSel = h("select", { class: "select" }, (state.tools || []).filter((t) => !t.fields?.some((f) => f.kind === "file")).map((t) =>
       h("option", { value: t.id, text: t.name, selected: existing?.job_config?.tool_id === t.id }),
     ));
-    const targetIn = h("input", { class: "input mono", type: "text", value: existing?.job_config?.target || "", placeholder: "example.com / octocat / user@domain.com" });
+    const existingToolTarget = (() => {
+      if (existing?.job_type !== "tool" || !existing?.job_config?.params) return "";
+      const tObj = (state.tools || []).find((x) => x.id === existing.job_config.tool_id);
+      const primary = tObj?.fields?.find((f) => f.required)?.name;
+      if (primary && existing.job_config.params[primary] != null) return String(existing.job_config.params[primary]);
+      const firstVal = Object.values(existing.job_config.params)[0];
+      return firstVal != null ? String(firstVal) : "";
+    })();
+    const targetIn = h("input", { class: "input mono", type: "text", value: existing?.job_config?.target || existingToolTarget, placeholder: "example.com / octocat / user@domain.com" });
     const cronIn = h("input", { class: "input mono", type: "text", value: existing?.cron || "0 */6 * * *" });
     const caseSel = h("select", { class: "select" }, [
       h("option", { value: "", text: "No linked case" }),

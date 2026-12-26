@@ -329,16 +329,16 @@ _IMAGEHASH_SCRIPT = (
     "from PIL import Image\n"
     "import imagehash\n"
     "p = sys.argv[1]\n"
-    "img = Image.open(p)\n"
-    "out = {\n"
-    "    'file': p,\n"
-    "    'size': f'{img.width}x{img.height}',\n"
-    "    'format': str(img.format or ''),\n"
-    "    'phash': str(imagehash.phash(img)),\n"
-    "    'dhash': str(imagehash.dhash(img)),\n"
-    "    'ahash': str(imagehash.average_hash(img)),\n"
-    "    'whash': str(imagehash.whash(img)),\n"
-    "}\n"
+    "with Image.open(p) as img:\n"
+    "    out = {\n"
+    "        'file': p,\n"
+    "        'size': f'{img.width}x{img.height}',\n"
+    "        'format': str(img.format or ''),\n"
+    "        'phash': str(imagehash.phash(img)),\n"
+    "        'dhash': str(imagehash.dhash(img)),\n"
+    "        'ahash': str(imagehash.average_hash(img)),\n"
+    "        'whash': str(imagehash.whash(img)),\n"
+    "    }\n"
     "print(json.dumps(out, indent=2))\n"
 )
 
@@ -544,9 +544,9 @@ def _build_yt_dlp(ctx: _CmdContext) -> tuple[list[str], Path | None]:
         mode = "metadata"
     ctx.out_dir.mkdir(parents=True, exist_ok=True)
     cmd = _exe_or_module(ctx, "yt_dlp")
-    cmd.extend(["--no-warnings", "--write-info-json", "-P", str(ctx.out_dir), "-o", "%(id)s.%(ext)s"])
+    cmd.extend(["--ignore-config", "--no-warnings", "--max-filesize", "250M", "--write-info-json", "-P", str(ctx.out_dir), "-o", "%(id)s.%(ext)s"])
     if _bool(ctx.params.get("no_playlist"), True):
-        cmd.append("--no-playlist")
+        cmd.extend(["--no-playlist", "--max-downloads", "1"])
     if _bool(ctx.params.get("write_comments"), False):
         cmd.append("--write-comments")
     if mode == "metadata":
@@ -571,15 +571,15 @@ def _build_ffmpeg(ctx: _CmdContext) -> tuple[list[str], Path | None]:
     if action == "probe":
         probe_exe = Path(exe).with_name("ffprobe.exe" if exe.lower().endswith(".exe") else "ffprobe")
         if probe_exe.exists():
-            return [str(probe_exe), "-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", str(target_path)], ctx.out_dir
-        return [exe, "-hide_banner", "-i", str(target_path), "-f", "null", "-"], ctx.out_dir
+            return [str(probe_exe), "-v", "quiet", "-protocol_whitelist", "file", "-print_format", "json", "-show_format", "-show_streams", str(target_path)], ctx.out_dir
+        return [exe, "-nostdin", "-hide_banner", "-protocol_whitelist", "file", "-i", str(target_path), "-f", "null", "-"], ctx.out_dir
     if action == "audio_wav":
         out_wav = ctx.out_dir / "audio_16k.wav"
-        return [exe, "-y", "-hide_banner", "-i", str(target_path), "-vn", "-ac", "1", "-ar", "16000", str(out_wav)], ctx.out_dir
+        return [exe, "-nostdin", "-y", "-hide_banner", "-protocol_whitelist", "file", "-i", str(target_path), "-vn", "-ac", "1", "-ar", "16000", str(out_wav)], ctx.out_dir
     interval = _clamp_int(ctx.params.get("interval_s"), 5, 1, 120)
     max_f = _clamp_int(ctx.params.get("max_frames"), 12, 1, 40)
     frame_pat = str(ctx.out_dir / "frame_%03d.jpg")
-    return [exe, "-y", "-hide_banner", "-i", str(target_path), "-vf", f"fps=1/{interval}", "-frames:v", str(max_f), "-q:v", "2", frame_pat], ctx.out_dir
+    return [exe, "-nostdin", "-y", "-hide_banner", "-protocol_whitelist", "file", "-i", str(target_path), "-vf", f"fps=1/{interval}", "-frames:v", str(max_f), "-q:v", "2", frame_pat], ctx.out_dir
 
 
 def _build_faster_whisper(ctx: _CmdContext) -> tuple[list[str], Path | None]:
@@ -855,7 +855,7 @@ def _build_shodan(ctx: _CmdContext) -> tuple[list[str], Path | None]:
     if action not in ("host", "domain", "search", "count"):
         raise ValueError("Unsupported Shodan action.")
     target = _clean_text(ctx.params.get("target"), 256)
-    if not target:
+    if not target or any(ord(c) < 32 or ord(c) == 127 for c in target):
         raise ValueError("Enter an IP address, domain, or query.")
     limit = _clamp_int(ctx.params.get("limit"), 15, 1, 100)
     return [python_exe, "-c", _SHODAN_SCRIPT, action, target, str(limit)], None

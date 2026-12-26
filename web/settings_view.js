@@ -199,15 +199,20 @@ export function renderSettingsView(host, ctx, animate = false) {
       : null,
   ]);
 
-  // Folded, searchable BYOK API Keys Vault
+  // Folded, searchable BYOK API Keys Vault with optional password encryption
+  const vault = state.keyVault || { enabled: false, locked: false, corrupted: false, auto_lock_minutes: 15 };
+  const vaultEnabled = Boolean(vault.enabled);
+  const vaultLocked = Boolean(vaultEnabled && vault.locked);
+  const vaultCorrupted = Boolean(vault.corrupted);
   const totalKeys = state.keys.length;
   const configuredCount = state.keys.filter((k) => k.configured).length;
-  const vaultOpen = Boolean(state.keysVaultOpen);
+  const vaultOpen = Boolean(state.keysVaultOpen) && !vaultLocked;
   const keysBody = h("div", { class: "keys-grid" });
   const vaultContent = h("div", { class: `keys-vault-body${vaultOpen ? "" : " hidden"}` });
   const toggleBtn = h("button", {
     class: "btn btn-secondary btn-sm",
     type: "button",
+    disabled: vaultLocked,
     "aria-expanded": vaultOpen ? "true" : "false",
     text: vaultOpen ? "Hide" : "Show",
   });
@@ -215,14 +220,22 @@ export function renderSettingsView(host, ctx, animate = false) {
   const titleToggle = h("button", {
     class: "keys-vault-toggle",
     type: "button",
+    disabled: vaultLocked,
     "aria-expanded": vaultOpen ? "true" : "false",
     "aria-label": "Toggle BYOK API Keys Vault",
   }, [
     toggleIconWrap,
-    icon("key", 16),
+    icon(vaultLocked ? "lock" : "key", 16),
     h("h3", { class: "panel-title", text: "BYOK API Keys Vault" }),
   ]);
-  const countBadge = h("span", { class: "badge badge-ok", text: `${configuredCount} configured` });
+  const vaultStateBadge = vaultCorrupted
+    ? h("span", { class: "badge badge-err", text: "Vault Corrupted" })
+    : vaultLocked
+      ? h("span", { class: "badge badge-warn", text: "Vault Locked" })
+      : vaultEnabled
+        ? h("span", { class: "badge badge-ok", text: "Password Encrypted" })
+        : h("span", { class: "badge badge-neutral", text: "No Vault Password" });
+  const countBadge = h("span", { class: vaultLocked ? "badge badge-neutral" : "badge badge-ok", text: vaultLocked ? "Hidden" : `${configuredCount} configured` });
   const clearSearchBtn = h("button", {
     class: `key-search-clear${state.keysVaultQuery ? "" : " hidden"}`,
     type: "button",
@@ -235,12 +248,357 @@ export function renderSettingsView(host, ctx, animate = false) {
     value: state.keysVaultQuery || "",
     placeholder: "Find key…",
     autocomplete: "off",
+    disabled: vaultLocked,
     "aria-label": "Find key…",
   });
 
+  const applyVaultResponse = async (res, { openKeys = null } = {}) => {
+    if (res?.keys) state.keys = res.keys;
+    if (res?.vault) state.keyVault = res.vault;
+    if (openKeys !== null) state.keysVaultOpen = openKeys;
+    await loadSearchMeta().catch(() => {});
+    renderSettingsView(host, ctx);
+  };
+
+  const makeAutoLockOptions = (selectedVal) => [
+    [5, "5 min"],
+    [15, "15 min"],
+    [30, "30 min"],
+    [60, "60 min"],
+    [0, "Never"],
+  ].map(([val, label]) => h("option", { value: String(val), text: label, selected: Number(selectedVal) === val }));
+
+  const vaultSecurityBox = h("div", { class: `vault-security-box${vaultLocked ? " is-locked" : ""}${vaultCorrupted ? " is-corrupted" : ""}` });
+  const formMode = state.vaultFormOpen || "";
+
+  if (!vaultEnabled) {
+    vaultSecurityBox.appendChild(
+      h("div", { class: "vault-action-row" }, [
+        h("div", { style: "flex:1; min-width:220px;" }, [
+          h("div", { style: "font-weight:600; color: var(--text-dark); margin-bottom:2px;", text: "Vault Password Protection" }),
+          h("div", {
+            class: "field-help",
+            text: "Encrypt data/api_keys.json with your password (scrypt + HMAC-SHA256). Without a password, other tools running as your OS user can read saved keys.",
+          }),
+        ]),
+        h("button", {
+          class: "btn btn-primary btn-sm",
+          type: "button",
+          text: formMode === "setup" ? "Cancel" : "Set Vault Password",
+          onClick: () => {
+            state.vaultFormOpen = formMode === "setup" ? "" : "setup";
+            renderSettingsView(host, ctx);
+          },
+        }),
+      ]),
+    );
+    if (formMode === "setup") {
+      const pwIn = h("input", { class: "input", type: "password", placeholder: "New password (min 8 chars)", autocomplete: "new-password" });
+      const pw2In = h("input", { class: "input", type: "password", placeholder: "Confirm password", autocomplete: "new-password" });
+      const lockSel = h("select", { class: "select", "aria-label": "Auto-lock timeout" }, makeAutoLockOptions(15));
+      const submitBtn = h("button", {
+        class: "btn btn-primary btn-sm",
+        type: "submit",
+        text: "Enable Encryption",
+      });
+      const setupForm = h("form", {
+        class: "vault-form-grid",
+        onSubmit: async (e) => {
+          e.preventDefault();
+          submitBtn.disabled = true;
+          try {
+            const res = await api("/api/keys/vault/setup", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                password: pwIn.value,
+                confirm_password: pw2In.value,
+                auto_lock_minutes: Number(lockSel.value),
+              }),
+            });
+            state.vaultFormOpen = "";
+            toast("Vault password enabled.", "ok");
+            await applyVaultResponse(res);
+          } catch (err) {
+            toast(err.message, "err");
+          } finally {
+            pwIn.value = "";
+            pw2In.value = "";
+            submitBtn.disabled = false;
+          }
+        },
+      }, [
+        h("div", { class: "field", style: "margin:0;" }, [h("label", { text: "New Password" }), pwIn]),
+        h("div", { class: "field", style: "margin:0;" }, [h("label", { text: "Confirm Password" }), pw2In]),
+        h("div", { class: "field", style: "margin:0;" }, [h("label", { text: "Auto-Lock" }), lockSel]),
+        h("div", { style: "display:flex; align-items:flex-end; gap:8px;" }, [submitBtn]),
+      ]);
+      vaultSecurityBox.appendChild(setupForm);
+    }
+  } else if (vaultLocked) {
+    const unlockPwIn = h("input", {
+      class: "input",
+      type: "password",
+      placeholder: "Enter vault password…",
+      autocomplete: "current-password",
+      disabled: vaultCorrupted,
+      style: "max-width:280px;",
+    });
+    const unlockBtn = h("button", {
+      class: "btn btn-primary btn-sm",
+      type: "submit",
+      disabled: vaultCorrupted,
+      text: "Unlock Vault",
+    });
+    const unlockForm = h("form", {
+      class: "vault-action-row",
+      onSubmit: async (e) => {
+        e.preventDefault();
+        if (!unlockPwIn.value) {
+          toast("Enter your vault password.", "err");
+          return;
+        }
+        unlockBtn.disabled = true;
+        try {
+          const res = await api("/api/keys/vault/unlock", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ password: unlockPwIn.value }),
+          });
+          state.vaultFormOpen = "";
+          toast("API key vault unlocked.", "ok");
+          await applyVaultResponse(res, { openKeys: true });
+        } catch (err) {
+          toast(err.message, "err");
+        } finally {
+          unlockPwIn.value = "";
+          unlockBtn.disabled = vaultCorrupted;
+        }
+      },
+    }, [
+      h("div", { style: "flex:1; min-width:220px;" }, [
+        h("div", { style: "font-weight:600; color: var(--text-dark); margin-bottom:2px;", text: vaultCorrupted ? "Encrypted vault file is corrupted" : "Keys are encrypted and locked" }),
+        h("div", {
+          class: "field-help",
+          text: vaultCorrupted
+            ? "Restore data/api_keys.json from backup or wipe the vault below to start fresh."
+            : "Enter your password to decrypt API keys into memory for this session.",
+        }),
+      ]),
+      h("div", { style: "display:flex; align-items:center; gap:8px; flex-wrap:wrap;" }, [
+        unlockPwIn,
+        unlockBtn,
+        h("button", {
+          class: "btn btn-ghost btn-sm",
+          type: "button",
+          text: formMode === "reset" ? "Cancel" : "Forgot Password?",
+          onClick: () => {
+            state.vaultFormOpen = formMode === "reset" ? "" : "reset";
+            renderSettingsView(host, ctx);
+          },
+        }),
+      ]),
+    ]);
+    vaultSecurityBox.appendChild(unlockForm);
+
+    if (formMode === "reset") {
+      const wipeCb = h("input", { type: "checkbox" });
+      const wipeBtn = h("button", {
+        class: "btn btn-danger btn-sm",
+        type: "button",
+        text: "Wipe Encrypted Vault",
+        onClick: async () => {
+          if (!wipeCb.checked) {
+            toast("Confirm vault wipe first.", "err");
+            return;
+          }
+          wipeBtn.disabled = true;
+          try {
+            const res = await api("/api/keys/vault/reset", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ confirm_wipe: true }),
+            });
+            state.vaultFormOpen = "";
+            toast("Encrypted vault wiped.", "ok");
+            await applyVaultResponse(res, { openKeys: false });
+          } catch (err) {
+            toast(err.message, "err");
+          } finally {
+            wipeBtn.disabled = false;
+          }
+        },
+      });
+      vaultSecurityBox.appendChild(
+        h("div", { class: "vault-danger-box" }, [
+          h("label", { class: "switch-row", style: "gap:10px; justify-content:flex-start;" }, [
+            wipeCb,
+            h("span", { class: "field-help", style: "color: var(--err-text);", text: "Permanently delete all saved API keys inside the locked vault (keeps downloaded tools, cases, and history)." }),
+          ]),
+          h("div", {}, [wipeBtn]),
+        ]),
+      );
+    }
+  } else {
+    const autoLockSel = h("select", {
+      class: "select",
+      style: "width:auto; min-width:110px;",
+      "aria-label": "Auto-lock timeout",
+      onChange: async (e) => {
+        try {
+          const res = await api("/api/keys/vault/config", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ auto_lock_minutes: Number(e.target.value) }),
+          });
+          state.keyVault = res.vault || state.keyVault;
+          toast("Auto-lock updated.", "ok");
+        } catch (err) {
+          toast(err.message, "err");
+          renderSettingsView(host, ctx);
+        }
+      },
+    }, makeAutoLockOptions(vault.auto_lock_minutes));
+
+    const lockNowBtn = h("button", {
+      class: "btn btn-secondary btn-sm",
+      type: "button",
+      text: "Lock Now",
+      onClick: async () => {
+        lockNowBtn.disabled = true;
+        try {
+          const res = await api("/api/keys/vault/lock", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: "{}",
+          });
+          state.vaultFormOpen = "";
+          toast("API key vault locked.", "ok");
+          await applyVaultResponse(res, { openKeys: false });
+        } catch (err) {
+          toast(err.message, "err");
+        } finally {
+          lockNowBtn.disabled = false;
+        }
+      },
+    });
+
+    vaultSecurityBox.appendChild(
+      h("div", { class: "vault-action-row" }, [
+        h("div", { style: "flex:1; min-width:220px;" }, [
+          h("div", { style: "font-weight:600; color: var(--text-dark); margin-bottom:2px;", text: "Vault unlocked for this session" }),
+          h("div", { class: "field-help", text: "Disk file data/api_keys.json stays encrypted. Lock the vault when finished to wipe keys from memory." }),
+        ]),
+        h("div", { style: "display:flex; align-items:center; gap:8px; flex-wrap:wrap;" }, [
+          h("span", { class: "field-help", text: "Auto-Lock" }),
+          autoLockSel,
+          lockNowBtn,
+          h("button", {
+            class: "btn btn-secondary btn-sm",
+            type: "button",
+            text: formMode === "change" ? "Cancel" : "Change Password",
+            onClick: () => {
+              state.vaultFormOpen = formMode === "change" ? "" : "change";
+              renderSettingsView(host, ctx);
+            },
+          }),
+          h("button", {
+            class: "btn btn-ghost btn-sm",
+            type: "button",
+            text: formMode === "disable" ? "Cancel" : "Remove Password",
+            onClick: () => {
+              state.vaultFormOpen = formMode === "disable" ? "" : "disable";
+              renderSettingsView(host, ctx);
+            },
+          }),
+        ]),
+      ]),
+    );
+
+    if (formMode === "change") {
+      const curIn = h("input", { class: "input", type: "password", placeholder: "Current password", autocomplete: "current-password" });
+      const newIn = h("input", { class: "input", type: "password", placeholder: "New password (min 8 chars)", autocomplete: "new-password" });
+      const confIn = h("input", { class: "input", type: "password", placeholder: "Confirm new password", autocomplete: "new-password" });
+      const savePwBtn = h("button", { class: "btn btn-primary btn-sm", type: "submit", text: "Update Password" });
+      vaultSecurityBox.appendChild(
+        h("form", {
+          class: "vault-form-grid",
+          onSubmit: async (e) => {
+            e.preventDefault();
+            savePwBtn.disabled = true;
+            try {
+              const res = await api("/api/keys/vault/change-password", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  current_password: curIn.value,
+                  new_password: newIn.value,
+                  confirm_password: confIn.value,
+                }),
+              });
+              state.vaultFormOpen = "";
+              toast("Vault password updated.", "ok");
+              await applyVaultResponse(res);
+            } catch (err) {
+              toast(err.message, "err");
+            } finally {
+              curIn.value = "";
+              newIn.value = "";
+              confIn.value = "";
+              savePwBtn.disabled = false;
+            }
+          },
+        }, [
+          h("div", { class: "field", style: "margin:0;" }, [h("label", { text: "Current Password" }), curIn]),
+          h("div", { class: "field", style: "margin:0;" }, [h("label", { text: "New Password" }), newIn]),
+          h("div", { class: "field", style: "margin:0;" }, [h("label", { text: "Confirm Password" }), confIn]),
+          h("div", { style: "display:flex; align-items:flex-end;" }, [savePwBtn]),
+        ]),
+      );
+    } else if (formMode === "disable") {
+      const curIn = h("input", { class: "input", type: "password", placeholder: "Current password", autocomplete: "current-password", style: "max-width:260px;" });
+      const confirmCb = h("input", { type: "checkbox" });
+      const rmBtn = h("button", { class: "btn btn-danger btn-sm", type: "submit", text: "Disable Encryption" });
+      vaultSecurityBox.appendChild(
+        h("form", {
+          class: "vault-danger-box",
+          onSubmit: async (e) => {
+            e.preventDefault();
+            if (!confirmCb.checked) {
+              toast("Confirm removing password protection first.", "err");
+              return;
+            }
+            rmBtn.disabled = true;
+            try {
+              const res = await api("/api/keys/vault/disable", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ current_password: curIn.value, confirm_disable: true }),
+              });
+              state.vaultFormOpen = "";
+              toast("Vault password removed.", "ok");
+              await applyVaultResponse(res);
+            } catch (err) {
+              toast(err.message, "err");
+            } finally {
+              curIn.value = "";
+              rmBtn.disabled = false;
+            }
+          },
+        }, [
+          h("label", { class: "switch-row", style: "gap:10px; justify-content:flex-start;" }, [
+            confirmCb,
+            h("span", { class: "field-help", style: "color: var(--err-text);", text: "Revert data/api_keys.json to OS-level DPAPI / 0600 storage without a master password." }),
+          ]),
+          h("div", { style: "display:flex; gap:8px; align-items:center; flex-wrap:wrap;" }, [curIn, rmBtn]),
+        ]),
+      );
+    }
+  }
+
   function syncVaultVisibility() {
-    const open = Boolean(state.keysVaultOpen);
-    vaultHead.classList.toggle("is-collapsed", !open);
+    const open = Boolean(state.keysVaultOpen) && !vaultLocked;
+    vaultHead.classList.toggle("is-collapsed", !open && !vaultEnabled);
     vaultContent.classList.toggle("hidden", !open);
     toggleIconWrap.classList.toggle("open", open);
     toggleBtn.textContent = open ? "Hide" : "Show";
@@ -250,6 +608,7 @@ export function renderSettingsView(host, ctx, animate = false) {
 
   function renderKeyRows() {
     keysBody.innerHTML = "";
+    if (vaultLocked) return;
     const q = String(state.keysVaultQuery || "").trim().toLowerCase();
     clearSearchBtn.classList.toggle("hidden", !q);
 
@@ -328,6 +687,7 @@ export function renderSettingsView(host, ctx, animate = false) {
                 body: JSON.stringify({ keys: { [k.env]: val } }),
               });
               state.keys = res.keys || [];
+              if (res.vault) state.keyVault = res.vault;
               await loadSearchMeta();
               toast(`Saved ${k.env} locally.`, "ok");
               renderSettingsView(host, ctx);
@@ -348,6 +708,7 @@ export function renderSettingsView(host, ctx, animate = false) {
                 try {
                   const res = await api(`/api/keys/${encodeURIComponent(k.env)}`, { method: "DELETE" });
                   state.keys = res.keys || [];
+                  if (res.vault) state.keyVault = res.vault;
                   await loadSearchMeta();
                   toast(`Removed ${k.env}.`, "ok");
                   renderSettingsView(host, ctx);
@@ -381,12 +742,14 @@ export function renderSettingsView(host, ctx, animate = false) {
   }
 
   const onToggleVault = () => {
+    if (vaultLocked) return;
     state.keysVaultOpen = !state.keysVaultOpen;
     syncVaultVisibility();
   };
   titleToggle.addEventListener("click", onToggleVault);
   toggleBtn.addEventListener("click", onToggleVault);
   searchInput.addEventListener("input", (e) => {
+    if (vaultLocked) return;
     state.keysVaultQuery = e.target.value;
     if (state.keysVaultQuery.trim() && !state.keysVaultOpen) {
       state.keysVaultOpen = true;
@@ -411,9 +774,10 @@ export function renderSettingsView(host, ctx, animate = false) {
   );
   vaultContent.appendChild(keysBody);
 
-  const vaultHead = h("div", { class: `panel-header keys-vault-head${vaultOpen ? "" : " is-collapsed"}` }, [
+  const vaultHead = h("div", { class: `panel-header keys-vault-head${!vaultOpen && !vaultEnabled ? " is-collapsed" : ""}` }, [
     titleToggle,
     h("div", { class: "keys-vault-actions" }, [
+      vaultStateBadge,
       countBadge,
       h("div", { class: "key-search-wrap" }, [icon("search", 13), searchInput, clearSearchBtn]),
       toggleBtn,
@@ -422,6 +786,7 @@ export function renderSettingsView(host, ctx, animate = false) {
 
   const keysPanel = h("div", { class: "panel keys-vault-panel", style: "grid-column: 1 / -1;" }, [
     vaultHead,
+    vaultSecurityBox,
     vaultContent,
   ]);
 

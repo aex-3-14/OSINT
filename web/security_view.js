@@ -312,6 +312,7 @@ export function renderSecurityPanel(ctx) {
   const alOn = Boolean(sec.allowlist_enabled);
   const alEntries = sec.allowlist_entries || [];
   const resolveDns = sec.resolve_dns !== false;
+  const strictChecksums = Boolean(sec.require_verified_checksums);
 
   async function savePatch(patch, okMsg = "Security policy updated.") {
     try {
@@ -401,6 +402,15 @@ export function renderSecurityPanel(ctx) {
     type: "checkbox",
     checked: resolveDns,
     onChange: (e) => savePatch({ resolve_dns: e.target.checked }, "DNS private-IP check updated."),
+  });
+
+  const strictChecksumToggle = h("input", {
+    type: "checkbox",
+    checked: strictChecksums,
+    onChange: (e) => savePatch(
+      { require_verified_checksums: e.target.checked },
+      e.target.checked ? "Strict checksum verification enabled." : "Strict checksum verification disabled.",
+    ),
   });
 
   const labInput = h("input", {
@@ -727,6 +737,28 @@ export function renderSecurityPanel(ctx) {
     testOut,
   ]);
 
+  const integrityCard = h("div", { class: "sec-card", style: "grid-column: 1 / -1;" }, [
+    h("div", { class: "sec-card-head" }, [
+      h("div", { style: "display:flex; align-items:center; gap:8px;" }, [
+        icon("shield", 15),
+        h("strong", { text: "Supply-Chain & Tool Integrity" }),
+      ]),
+      h("span", {
+        class: strictChecksums ? "badge badge-ok" : "badge badge-neutral",
+        text: strictChecksums ? "Strict Mode ON" : "Standard Mode",
+      }),
+    ]),
+    h("label", { class: "switch-row", style: "margin-bottom:6px;" }, [
+      h("span", { text: "Require verified SHA-256 / commit-SHA pins on install and run" }),
+      strictChecksumToggle,
+    ]),
+    h("p", {
+      class: "field-help",
+      style: "margin:0; line-height:1.5;",
+      text: "When enabled, installs reject releases without a verified SHA-256 checksum, block unhashed direct fallbacks (such as ExifTool or FFmpeg fallback URLs without pinned hashes), block unpinned Python dependency relaxation, and require recorded integrity baselines before executing tools.",
+    }),
+  ]);
+
   return h("div", { class: "panel", style: "grid-column: 1 / -1;", id: "securityPanel" }, [
     h("div", { class: "panel-header" }, [
       h("div", { style: "display:flex; align-items:center; gap:8px;" }, [
@@ -742,11 +774,14 @@ export function renderSecurityPanel(ctx) {
           class: privAll ? "badge badge-warn" : "badge badge-ok",
           text: privAll ? "Lab Mode ON" : "Private IPs Blocked",
         }),
+        strictChecksums
+          ? h("span", { class: "badge badge-ok", text: "Strict Checksums" })
+          : null,
         alOn
           ? h("span", { class: "badge badge-info", text: `Allowlist: ${alEntries.length}` })
           : null,
       ]),
     ]),
-    h("div", { class: "security-grid" }, [lawfulCard, privCard, allowlistCard, testerCard]),
+    h("div", { class: "security-grid" }, [lawfulCard, privCard, integrityCard, allowlistCard, testerCard]),
   ]);
 }

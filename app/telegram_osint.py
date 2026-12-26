@@ -25,6 +25,7 @@ import csv
 import io
 import json
 import logging
+import math
 import queue
 import re
 import sqlite3
@@ -419,7 +420,8 @@ def _parse_int_opt(val: Any) -> int | None:
     if isinstance(val, bool) or val is None:
         return None
     if isinstance(val, (int, float)):
-        return int(val)
+        fv = float(val)
+        return int(fv) if math.isfinite(fv) else None
     s = str(val).replace(",", "").strip()
     return int(s) if s.isdigit() else None
 
@@ -428,9 +430,11 @@ def _parse_float_opt(val: Any) -> float | None:
     if isinstance(val, bool) or val is None:
         return None
     if isinstance(val, (int, float)):
-        return round(float(val), 2)
+        fv = float(val)
+        return round(fv, 2) if math.isfinite(fv) else None
     try:
-        return round(float(str(val).replace("%", "").replace(",", "").strip()), 2)
+        fv = float(str(val).replace("%", "").replace(",", "").strip())
+        return round(fv, 2) if math.isfinite(fv) else None
     except ValueError:
         return None
 
@@ -620,8 +624,14 @@ def normalize_provider_results(
                 handle = m.group(1)
         target_url = safe_http_url(url_raw) or (f"https://t.me/{handle}" if handle else "")
         posted_raw = rec.get("date") or rec.get("timestamp") or rec.get("posted_at") or rec.get("created_at") or ""
-        if isinstance(posted_raw, (int, float)) and posted_raw > 1_000_000_000:
-            posted_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(float(posted_raw)))
+        if isinstance(posted_raw, (int, float)) and not isinstance(posted_raw, bool) and math.isfinite(float(posted_raw)):
+            ts = float(posted_raw)
+            if ts > 1_000_000_000_000:
+                ts /= 1000.0
+            if 1_000_000_000 <= ts <= 4_102_444_800:
+                posted_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts))
+            else:
+                posted_at = str(posted_raw)[:32]
         else:
             posted_at = str(posted_raw)[:32]
         kind = str(rec.get("type") or rec.get("peer_type") or rec.get("kind") or mode or "entry").strip()[:32]
@@ -657,7 +667,7 @@ def normalize_provider_results(
         # Confidence / relevance scoring (0.20..0.96), sorted highest first
         score_raw = rec.get("score") or rec.get("relevance") or rec.get("confidence") or rec.get("trust_score")
         conf: float
-        if isinstance(score_raw, (int, float)):
+        if isinstance(score_raw, (int, float)) and not isinstance(score_raw, bool) and math.isfinite(float(score_raw)):
             sv = float(score_raw)
             if sv > 1.0:
                 sv = min(1.0, sv / 100.0)
@@ -842,6 +852,41 @@ class TelegramConfigStore:
                     self._data[section][k] = bool(incoming[k])
                 else:
                     self._data[section][k] = str(incoming[k] if incoming[k] is not None else dv).strip()
+        # Re-validate persisted endpoints and config enums; revert tampered values to safe defaults.
+        for pid in API_CONFIG_PROVIDERS:
+            try:
+                self._data[pid]["endpoint"] = _validate_api_endpoint(
+                    self._data[pid]["endpoint"],
+                    security=self.security,
+                    allow_empty=(pid in ("tgscan", "chatcrawler", "telemetry")),
+                )
+            except ValueError:
+                self._data[pid]["endpoint"] = DEFAULT_CONFIG[pid]["endpoint"]
+            method_val = str(self._data[pid]["method"]).upper()
+            self._data[pid]["method"] = method_val if method_val in ("POST", "GET") else DEFAULT_CONFIG[pid]["method"]
+            ah_val = str(self._data[pid]["auth_header"]).lower()
+            self._data[pid]["auth_header"] = ah_val if ah_val in ("bearer", "x-api-key", "query_token", "none") else DEFAULT_CONFIG[pid]["auth_header"]
+            if not _PARAM_NAME_RE.match(str(self._data[pid]["query_param"])):
+                self._data[pid]["query_param"] = DEFAULT_CONFIG[pid]["query_param"]
+            if not _PARAM_NAME_RE.match(str(self._data[pid]["limit_param"])):
+                self._data[pid]["limit_param"] = DEFAULT_CONFIG[pid]["limit_param"]
+            if pid == "tgden" and str(self._data[pid]["transport"]).lower() not in ("mcp", "rest"):
+                self._data[pid]["transport"] = DEFAULT_CONFIG[pid]["transport"]
+        ai_cfg = self._data["ai"]
+        if str(ai_cfg["provider"]).lower() not in ("ollama", "byok"):
+            ai_cfg["provider"] = DEFAULT_CONFIG["ai"]["provider"]
+        try:
+            ai_cfg["ollama_url"] = _validate_ollama_url(ai_cfg["ollama_url"])
+        except ValueError:
+            ai_cfg["ollama_url"] = DEFAULT_CONFIG["ai"]["ollama_url"]
+        try:
+            ai_cfg["byok_endpoint"] = _validate_api_endpoint(
+                ai_cfg["byok_endpoint"],
+                security=self.security,
+                allow_empty=False,
+            )
+        except ValueError:
+            ai_cfg["byok_endpoint"] = DEFAULT_CONFIG["ai"]["byok_endpoint"]
 
     def _save(self) -> None:
         write_private_json(self.path, self._data)
@@ -1042,6 +1087,7 @@ class TelegramManager:
             "providers": providers,
             "config": cfg,
             "ai_key_configured": "VLM_API_KEY" in configured_keys,
+            "vault_locked": bool(self.key_store and hasattr(self.key_store, "is_locked") and self.key_store.is_locked()),
         }
 
     def list_runs(self) -> list[dict[str, Any]]:
@@ -1160,6 +1206,8 @@ class TelegramManager:
             self.security.ensure_lawful_use()
         api_key = self.key_store.get("TGSTAT_API_KEY") if self.key_store else ""
         if not api_key:
+            if self.key_store and hasattr(self.key_store, "is_locked") and self.key_store.is_locked():
+                return {"ok": False, "error": "API key vault is locked. Unlock it in Settings → API Keys first."}, 423
             return {"ok": False, "error": "Add TGSTAT_API_KEY in Settings → API Keys first."}, 428
         cfg = self.config.get()["tgstat"]
         base_ep = _validate_api_endpoint(cfg.get("endpoint") or DEFAULT_TGSTAT_API_URL, security=self.security).rstrip("/")
@@ -1274,10 +1322,15 @@ class TelegramManager:
                 [],
             )
         if meta["key_required"] and not api_key:
+            vault_locked = bool(self.key_store and hasattr(self.key_store, "is_locked") and self.key_store.is_locked())
             return (
                 {
-                    "status": "missing_key",
-                    "error": f"Add {meta['key_env']} in Settings → API Keys first.",
+                    "status": "vault_locked" if vault_locked else "missing_key",
+                    "error": (
+                        "API key vault is locked. Unlock it in Settings → API Keys first."
+                        if vault_locked
+                        else f"Add {meta['key_env']} in Settings → API Keys first."
+                    ),
                     "result_count": 0,
                     "duration_s": 0.0,
                 },
@@ -1360,8 +1413,12 @@ class TelegramManager:
                     "method": "tools/call",
                     "params": {"name": tool_name, "arguments": args},
                 }
+                rpc_url = safe_ep
+                if auth_mode == "query_token" and api_key:
+                    sep = "&" if "?" in rpc_url else "?"
+                    rpc_url = f"{rpc_url}{sep}{urllib.parse.urlencode({'token': api_key})}"
                 status_code, raw_body = safe_post_json(
-                    safe_ep,
+                    rpc_url,
                     rpc,
                     headers=headers,
                     timeout=25.0,
@@ -1420,8 +1477,12 @@ class TelegramManager:
                         body_payload["author"] = author
                     if channel:
                         body_payload["channel"] = channel
+                    post_url = safe_ep
+                    if auth_mode == "query_token" and api_key:
+                        sep = "&" if "?" in post_url else "?"
+                        post_url = f"{post_url}{sep}{urllib.parse.urlencode({'token': api_key})}"
                     status_code, raw_body = safe_post_json(
-                        safe_ep,
+                        post_url,
                         body_payload,
                         headers=headers,
                         timeout=25.0,
@@ -1629,6 +1690,8 @@ class TelegramManager:
             else:
                 api_key = self.key_store.get("VLM_API_KEY") if self.key_store else ""
                 if not api_key:
+                    if self.key_store and hasattr(self.key_store, "is_locked") and self.key_store.is_locked():
+                        raise ValueError("API key vault is locked. Unlock it in Settings → API Keys before using BYOK AI synthesis.")
                     raise ValueError("Configure VLM_API_KEY in Settings → API Keys for BYOK AI synthesis.")
                 endpoint = _validate_api_endpoint(ai_cfg.get("byok_endpoint") or DEFAULT_AI_BYOK_ENDPOINT, security=self.security)
                 model = str(ai_cfg.get("byok_model") or DEFAULT_AI_BYOK_MODEL)

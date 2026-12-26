@@ -453,9 +453,10 @@ export function renderToolView(host, ctx, animate = false) {
   if (tool.byok_required && tool.byok_keys?.length) {
     const hasAnyKey = tool.byok_keys.some((k) => keyMeta(k)?.configured);
     if (!hasAnyKey) {
+      const vaultLocked = Boolean(state.keyVault?.locked);
       formEl.appendChild(
         h("div", { class: "inline-banner", style: "margin-bottom:12px; box-shadow: inset 3px 0 0 var(--cta-orange);" }, [
-          h("span", { text: `Add ${tool.byok_keys[0]} in Settings before running.` }),
+          h("span", { text: vaultLocked ? "Unlock API key vault in Settings before running." : `Add ${tool.byok_keys[0]} in Settings before running.` }),
           h("button", { class: "btn btn-secondary btn-sm", type: "button", text: "Open Keys", onClick: () => navigate("settings") }),
         ]),
       );
@@ -527,7 +528,7 @@ export function renderToolView(host, ctx, animate = false) {
               ])
             : h("div", {}, [
                 h("div", { text: "Drop a file or click to choose" }),
-                h("div", { class: "field-help", text: "Analyzed locally, max 50 MB" }),
+                h("div", { class: "field-help", text: "Analyzed locally, max 200 MB" }),
               ]),
           fileInput,
         ],
