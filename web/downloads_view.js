@@ -1,9 +1,10 @@
 // Downloads & Updates view.
+import { icon } from "/icons.js";
 import { h, sourceCodeLink } from "/ui_helpers.js";
 import { errorHintFor, makeToolIconTile, renderSubHero, renderTerminalLines, statusBadge } from "/app_helpers.js";
 
 export function renderDownloadsView(host, ctx, animate = false) {
-  const { state, api, toast, navigate, toolById, installTool, updateTool, uninstallTool, checkUpdates, verifyInstalledTools } = ctx;
+  const { state, api, toast, navigate, toolById, installTool, updateTool, uninstallTool, checkUpdates, verifyInstalledTools, refreshGeoPhoto, renderMain } = ctx;
   host.innerHTML = "";
   document.title = "Downloads · OSINT";
   const total = state.tools.length;
@@ -151,6 +152,186 @@ export function renderDownloadsView(host, ctx, animate = false) {
       h("table", {}, [
         h("thead", {}, [h("tr", {}, ["Tool", "Version", "Status", "Actions"].map((label) => h("th", { text: label })))]),
         h("tbody", {}, rows),
+      ]),
+    ]),
+  );
+
+  // Geo-Photo optional local models & offline datasets (managed via /api/geophoto/*).
+  const caps = state.geoCaps || null;
+  const osv = caps?.osv5m || {};
+  const ocr = caps?.ocr || {};
+  const gn = caps?.geonames || {};
+  const inst = caps?.install_state || {};
+  const osvBusy = inst.osv5m?.status === "installing";
+  const ocrBusy = inst.rapidocr?.status === "installing";
+  const gnBusy = inst.geonames?.status === "installing";
+  const geoclipReady = Boolean(caps?.geoclip || toolById("geoclip")?.state?.status === "installed");
+
+  const startGeoInstall = async (btn, endpoint, message) => {
+    btn.disabled = true;
+    try {
+      await api(endpoint, { method: "POST" });
+      toast(message, "info");
+      if (refreshGeoPhoto) await refreshGeoPhoto();
+      if (renderMain) renderMain();
+      else renderDownloadsView(host, ctx);
+    } catch (e) {
+      toast(e.message, "err");
+      btn.disabled = false;
+    }
+  };
+
+  const geoItems = [
+    {
+      name: "OSV-5M (MIT weights ONLY)",
+      iconName: "map",
+      license: "MIT",
+      source: "Hugging Face (osv5m/baseline · ~1.3 GB)",
+      repoUrl: "https://huggingface.co/osv5m/baseline",
+      linkLabel: "Model card",
+      detail: !caps
+        ? "Loading…"
+        : osv.installed
+          ? `${osv.weights_size_mb} MB`
+          : geoclipReady
+            ? "—"
+            : "Requires GeoCLIP",
+      statusNode: !caps
+        ? h("span", { class: "badge badge-neutral", text: "Loading…" })
+        : osvBusy
+          ? statusBadge("installing")
+          : osv.installed
+            ? statusBadge("installed")
+            : inst.osv5m?.status === "failed"
+              ? statusBadge("failed")
+              : h("span", { class: "badge badge-neutral", text: "Not downloaded" }),
+      message: inst.osv5m?.message || "",
+      isError: inst.osv5m?.status === "failed",
+      actionLabel: osvBusy ? "Downloading…" : osv.installed ? "Re-verify Weights" : inst.osv5m?.status === "failed" ? "Retry" : "Download",
+      actionClass: osv.installed ? "btn btn-secondary btn-sm" : "btn btn-primary btn-sm",
+      actionDisabled: !caps || osvBusy || !geoclipReady,
+      actionTitle: !geoclipReady ? "Install GeoCLIP first" : "",
+      onAction: (e) => startGeoInstall(e.currentTarget, "/api/geophoto/osv5m/install", "Started OSV-5M MIT weights download."),
+    },
+    {
+      name: "RapidOCR (Offline Apache-2.0)",
+      iconName: "ocr",
+      license: "Apache-2.0",
+      source: "PyPI (rapidocr-onnxruntime · offline OCR)",
+      repoUrl: "https://github.com/RapidAI/RapidOCR",
+      linkLabel: "RapidOCR",
+      detail: !caps
+        ? "Loading…"
+        : ocr.installed
+          ? (ocr.module || "rapidocr_onnxruntime")
+          : "—",
+      statusNode: !caps
+        ? h("span", { class: "badge badge-neutral", text: "Loading…" })
+        : ocrBusy
+          ? statusBadge("installing")
+          : ocr.installed
+            ? statusBadge("installed")
+            : inst.rapidocr?.status === "failed"
+              ? statusBadge("failed")
+              : statusBadge("not_installed"),
+      message: inst.rapidocr?.message || "",
+      isError: inst.rapidocr?.status === "failed",
+      actionLabel: ocrBusy ? "Installing…" : ocr.installed ? "Reinstall" : inst.rapidocr?.status === "failed" ? "Retry" : "Install",
+      actionClass: ocr.installed ? "btn btn-secondary btn-sm" : "btn btn-primary btn-sm",
+      actionDisabled: !caps || ocrBusy,
+      actionTitle: "",
+      onAction: (e) => startGeoInstall(e.currentTarget, "/api/geophoto/rapidocr/install", "Started RapidOCR offline install."),
+    },
+    {
+      name: "Offline Reverse Geocoder (GeoNames)",
+      iconName: "domain_web",
+      license: "CC BY 4.0",
+      source: "GeoNames cities500 (local SQLite)",
+      repoUrl: "https://download.geonames.org/export/dump/cities500.zip",
+      linkLabel: "GeoNames",
+      detail: !caps
+        ? "Loading…"
+        : gn.installed
+          ? `${gn.db_size_mb} MB`
+          : `${gn.builtin_count || 200}+ built-in`,
+      subDetail: gn.installed ? `${gn.city_count || 0} cities` : "",
+      statusNode: !caps
+        ? h("span", { class: "badge badge-neutral", text: "Loading…" })
+        : gnBusy
+          ? statusBadge("installing")
+          : gn.installed
+            ? statusBadge("installed")
+            : inst.geonames?.status === "failed"
+              ? statusBadge("failed")
+              : h("span", { class: "badge badge-neutral", text: "Built-in gazetteer" }),
+      message: inst.geonames?.message || "",
+      isError: inst.geonames?.status === "failed",
+      actionLabel: gnBusy ? "Downloading…" : gn.installed ? "Update" : inst.geonames?.status === "failed" ? "Retry" : "Download",
+      actionClass: gn.installed ? "btn btn-secondary btn-sm" : "btn btn-primary btn-sm",
+      actionDisabled: !caps || gnBusy,
+      actionTitle: "",
+      onAction: (e) => startGeoInstall(e.currentTarget, "/api/geophoto/geonames/install", "Started GeoNames cities500 download."),
+    },
+  ];
+
+  container.appendChild(
+    h("div", { class: "panel", style: "margin-bottom:14px;" }, [
+      h("div", { class: "panel-header" }, [
+        h("h3", { class: "panel-title", text: "Geo-Photo Models & Offline Data" }),
+        h("span", { class: "field-help", text: "Optional local models and offline datasets used by Geo-Photo Studio." }),
+      ]),
+      h("div", { class: "table-wrap", style: "margin-bottom:0;" }, [
+        h("table", {}, [
+          h("thead", {}, [h("tr", {}, ["Component", "Details", "Status", "Actions"].map((label) => h("th", { text: label })))]),
+          h(
+            "tbody",
+            {},
+            geoItems.map((it) =>
+              h("tr", {}, [
+                h("td", {}, [
+                  h("div", { style: "display:flex; align-items:flex-start; gap:10px; flex-wrap:nowrap;" }, [
+                    h("span", { class: "tool-icon-tile cat-metadata md" }, [icon(it.iconName, 14)]),
+                    h("div", { class: "dl-tool-stack" }, [
+                      h("div", { class: "dl-meta-row" }, [
+                        h("span", { style: "font-weight:600; color: var(--text-dark);", text: it.name }),
+                        h("span", { class: "badge badge-neutral", text: it.license }),
+                        h("span", { class: "badge badge-warn", text: "Optional" }),
+                      ]),
+                      h("div", { class: "field-help dl-meta-row" }, [
+                        h("span", { text: it.source }),
+                        sourceCodeLink(it.repoUrl, it.linkLabel),
+                      ]),
+                      it.message
+                        ? h("div", {
+                            class: "field-help mono",
+                            style: it.isError ? "color: var(--err-text);" : "",
+                            text: it.message,
+                          })
+                        : null,
+                    ]),
+                  ]),
+                ]),
+                h("td", { class: "mono", style: "white-space:nowrap;" }, [
+                  h("div", { text: it.detail }),
+                  it.subDetail ? h("div", { class: "field-help", text: it.subDetail }) : null,
+                ]),
+                h("td", { style: "white-space:nowrap;" }, [it.statusNode]),
+                h("td", { style: "white-space:nowrap;" }, [
+                  h("div", { class: "table-actions" }, [
+                    h("button", {
+                      class: it.actionClass,
+                      type: "button",
+                      disabled: it.actionDisabled,
+                      title: it.actionTitle,
+                      text: it.actionLabel,
+                      onClick: it.onAction,
+                    }),
+                  ]),
+                ]),
+              ]),
+            ),
+          ),
+        ]),
       ]),
     ]),
   );

@@ -1192,10 +1192,10 @@ function ensureLazyViewData(view) {
   if (view === "workflows" && !lazyLoaded.workflows) {
     lazyLoaded.workflows = true;
     refreshWorkflows().then(() => rerenderIfActive(["workflows"])).catch(() => {});
-  } else if (view === "geophoto" || view === "settings") {
+  } else if (view === "geophoto" || view === "settings" || view === "downloads") {
     if (!lazyLoaded.geophoto) {
       lazyLoaded.geophoto = true;
-      refreshGeoPhoto().then(() => rerenderIfActive(["geophoto", "settings"])).catch(() => {});
+      refreshGeoPhoto().then(() => rerenderIfActive(["geophoto", "settings", "downloads"])).catch(() => {});
     }
     if (view === "geophoto" && !lazyLoaded.video) {
       lazyLoaded.video = true;
@@ -1421,7 +1421,7 @@ function connectSSE() {
       }).catch(() => {});
     } else if (msg.type === "geophoto_caps_updated" || msg.type === "model_runtime_updated") {
       refreshGeoPhoto().then(() => {
-        if (state.activeView !== "geophoto" && state.activeView !== "settings") return;
+        if (state.activeView !== "geophoto" && state.activeView !== "settings" && state.activeView !== "downloads") return;
         const tag = (document.activeElement?.tagName || "").toUpperCase();
         if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
         renderMain();
@@ -1620,7 +1620,7 @@ async function bootstrap() {
       }
       if (!lazyLoaded.geophoto) {
         lazyLoaded.geophoto = true;
-        refreshGeoPhoto().then(() => rerenderIfActive(["geophoto", "settings"])).catch(() => {});
+        refreshGeoPhoto().then(() => rerenderIfActive(["geophoto", "settings", "downloads"])).catch(() => {});
       }
       if (!lazyLoaded.video) {
         lazyLoaded.video = true;
