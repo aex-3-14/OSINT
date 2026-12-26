@@ -128,6 +128,7 @@ button, input, select, textarea {
 /* ===== Top Navigation Bar (technical workbench shell, min 64px) ===== */
 .site-header {
   --nav-font-scale: min(var(--font-scale), 1);
+  --nav-control-h: 32px;
   position: sticky;
   top: 0;
   z-index: 60;
@@ -183,7 +184,7 @@ button, input, select, textarea {
 
 .kali-logo-box {
   font-family: var(--font-sans);
-  font-size: calc(15px * var(--font-scale));
+  font-size: calc(15px * var(--nav-font-scale));
   font-weight: 800;
   letter-spacing: 0.14em;
   line-height: 1;
@@ -265,19 +266,27 @@ html[lang="ru"] .nav-item.active::after {
   display: flex;
   flex-wrap: nowrap;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   flex-shrink: 0;
 }
 
+.nav-actions .mode-switch {
+  height: var(--nav-control-h);
+  align-items: stretch;
+  border-radius: var(--radius);
+}
+
 .nav-actions .mode-btn {
-  padding: 4px 7px;
+  height: 100%;
+  padding: 0 9px;
   font-size: calc(11px * var(--nav-font-scale));
+  line-height: 1;
 }
 
 .nav-actions .lang-switch .mode-btn {
-  padding: 4px 7px;
-  min-width: 28px;
-  font-size: calc(10.5px * var(--nav-font-scale));
+  padding: 0 8px;
+  min-width: 30px;
+  font-size: calc(11px * var(--nav-font-scale));
   letter-spacing: 0.02em;
 }
 
@@ -388,55 +397,78 @@ html[lang="ru"] .nav-item.active::after {
 .nav-search-btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
-  padding: 5px 9px;
+  height: var(--nav-control-h);
+  padding: 0 10px;
   border-radius: var(--radius);
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(148, 169, 199, 0.22);
+  background: rgba(255, 255, 255, 0.05);
   color: rgba(255, 255, 255, 0.85);
-  font-size: calc(11px * var(--font-scale));
+  font-size: calc(11px * var(--nav-font-scale));
+  line-height: 1;
+  white-space: nowrap;
   cursor: pointer;
-  transition: border-color 120ms ease, background-color 120ms ease;
+  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
 }
 .nav-search-btn:hover {
-  background: rgba(255, 255, 255, 0.12);
-  border-color: rgba(255, 255, 255, 0.34);
+  background: rgba(255, 255, 255, 0.11);
+  border-color: rgba(148, 169, 199, 0.42);
+  color: #ffffff;
 }
 .nav-search-btn kbd {
   font-family: var(--font-mono);
-  font-size: calc(10px * var(--nav-font-scale));
-  opacity: 0.8;
+  font-size: calc(10.5px * var(--nav-font-scale));
+  line-height: 1;
+  opacity: 0.85;
 }
 
 .status-pill {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 5px 8px;
+  justify-content: center;
+  gap: 6px;
+  height: var(--nav-control-h);
+  padding: 0 10px;
   border-radius: var(--radius);
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(148, 169, 199, 0.22);
+  background: rgba(255, 255, 255, 0.05);
   font-family: var(--font-mono);
-  font-size: calc(10.5px * var(--nav-font-scale));
+  font-size: calc(11px * var(--nav-font-scale));
+  line-height: 1;
   color: rgba(255, 255, 255, 0.9);
   cursor: pointer;
   white-space: nowrap;
+  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
 }
 .status-pill:hover {
+  background: rgba(255, 255, 255, 0.1);
   border-color: var(--primary);
   color: #ffffff;
 }
 
 .icon-btn {
-  width: 34px;
-  height: 34px;
+  width: var(--nav-control-h);
+  height: var(--nav-control-h);
   border-radius: var(--radius);
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  background: transparent;
-  color: #ffffff;
-  display: grid;
+  border: 1px solid rgba(148, 169, 199, 0.22);
+  background: rgba(255, 255, 255, 0.05);
+  color: rgba(255, 255, 255, 0.88);
+  display: inline-grid;
   place-items: center;
   cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+.icon-btn:hover {
+  background: rgba(255, 255, 255, 0.11);
+  border-color: rgba(148, 169, 199, 0.42);
+  color: #ffffff;
+}
+.nav-search-btn:focus-visible,
+.status-pill:focus-visible,
+.icon-btn:focus-visible {
+  outline: 2px solid var(--accent-cyan);
+  outline-offset: 2px;
 }
 .mobile-menu { display: none; }
 
@@ -2317,7 +2349,7 @@ tr:last-child td { border-bottom: none; }
 
 /* Responsive */
 @media (max-width: 1420px) {
-  .nav-search-btn { width: 34px; height: 34px; padding: 0; justify-content: center; }
+  .nav-search-btn { width: var(--nav-control-h); padding: 0; }
   .nav-search-btn kbd { display: none; }
 }
 

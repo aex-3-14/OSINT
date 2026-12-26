@@ -29,9 +29,9 @@ WORKDIR /app
 
 COPY app/ /app/app/
 COPY web/ /app/web/
-COPY run.py pyproject.toml README.md LICENSE /app/
+COPY run.py README.md LICENSE /app/
 
-RUN chmod -R a+rX /app/app /app/web /app/run.py /app/pyproject.toml /app/README.md /app/LICENSE \
+RUN chmod -R a+rX /app/app /app/web /app/run.py /app/README.md /app/LICENSE \
     && mkdir -p /app/data/home /app/data/tmp /app/data/cache \
     && chown -R 1000:1000 /app/data
 
