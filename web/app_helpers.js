@@ -95,7 +95,7 @@ export function errorHintFor(errMsg, onOpenSettings = null) {
     return { text: "Git clone failed. Check internet/proxy/Git TLS settings and retry.", actionLabel: null };
   }
   if (low.includes("python3-venv") || low.includes("virtual environment")) {
-    return { text: "Python venv creation failed. On Linux install python3-venv; on Windows repair Python.", actionLabel: null };
+    return { text: "Python venv creation failed. On Linux install python3-venv; on Termux run pkg install python; on Windows repair Python.", actionLabel: null };
   }
   return null;
 }

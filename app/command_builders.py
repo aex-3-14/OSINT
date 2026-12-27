@@ -13,6 +13,8 @@ import re
 from typing import TYPE_CHECKING, Any
 import urllib.parse
 
+from .platform_utils import wrap_script_command
+
 if TYPE_CHECKING:
     from .registry import ToolSpec
 
@@ -934,4 +936,5 @@ def build_command(
         out_dir=outputs_dir / run_id,
         upload_resolver=upload_resolver,
     )
-    return builder(ctx)
+    cmd, cwd = builder(ctx)
+    return wrap_script_command(cmd), cwd

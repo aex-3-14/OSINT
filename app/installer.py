@@ -45,6 +45,9 @@ from .platform_utils import (
     chmod_executable,
     exe_filename,
     find_best_python,
+    is_android,
+    is_incompatible_linux_elf,
+    is_termux,
     is_within,
     load_json_safe,
     normalized_arch,
@@ -593,6 +596,12 @@ def _verify_executable_file(exe_path: Path) -> str:
             raise RuntimeError(f"Executable is not marked executable: {exe_path.name}")
         if not (magic.startswith(b"\x7fELF") or magic in _MACHO_MAGICS or magic.startswith(b"#!")):
             raise RuntimeError(f"Executable failed binary header check: {exe_path.name}")
+        if is_android() or is_termux():
+            bad_interp = is_incompatible_linux_elf(exe_path)
+            if bad_interp:
+                raise RuntimeError(
+                    f"Binary {exe_path.name} requires dynamic linker '{bad_interp}', which is unavailable on Android/Termux."
+                )
     return _sha256_file(exe_path)
 
 
@@ -1608,6 +1617,19 @@ class ToolManager:
         remove_tree_robust(install_dir)
         bin_dir.mkdir(parents=True, exist_ok=True)
 
+        # On Termux, prefer native package binaries (e.g. `pkg install ffmpeg`) over glibc Linux archives.
+        if is_termux() and spec.get("prefer_system_fallback") and not self._strict_checksums_enabled():
+            sys_exe = shutil.which(exe_name) or shutil.which(exe_name.replace(".exe", ""))
+            if sys_exe:
+                self._append_log(tool.id, f"Termux detected; using system binary at {sys_exe}.")
+                return {
+                    "version": "system",
+                    "latest_version": "system",
+                    "executable": sys_exe,
+                    "python": "",
+                    "src_dir": str(Path(sys_exe).parent),
+                }
+
         patterns = release_asset_patterns(spec)
         if normalized_arch() == "arm64":
             arm_patterns = [
@@ -1785,6 +1807,11 @@ class ToolManager:
                 dest_exe = bin_dir / exe_name
                 shutil.copy2(found_exe_path, dest_exe)
                 chmod_executable(dest_exe)
+                bad_interp = is_incompatible_linux_elf(dest_exe)
+                if bad_interp:
+                    raise RuntimeError(
+                        f"Downloaded binary '{exe_name}' requires dynamic linker '{bad_interp}', which is unavailable on Android/Termux."
+                    )
                 for extra_name in spec.get("also_copy_exes") or []:
                     extra_file = exe_filename(extra_name)
                     extra_hit = next((p for p in extract_dir.rglob(extra_file) if p.is_file()), None)
@@ -1792,6 +1819,11 @@ class ToolManager:
                         extra_dest = bin_dir / extra_file
                         shutil.copy2(extra_hit, extra_dest)
                         chmod_executable(extra_dest)
+                        extra_interp = is_incompatible_linux_elf(extra_dest)
+                        if extra_interp:
+                            raise RuntimeError(
+                                f"Downloaded binary '{extra_file}' requires dynamic linker '{extra_interp}', which is unavailable on Android/Termux."
+                            )
             finally:
                 archive_path.unlink(missing_ok=True)
                 remove_tree_robust(extract_dir)
@@ -1839,6 +1871,11 @@ class ToolManager:
                         "python": "",
                         "src_dir": "",
                     }
+            if is_termux():
+                if tool.id == "ffmpeg":
+                    raise RuntimeError(f"{primary_exc} On Termux, install FFmpeg via: pkg install ffmpeg") from primary_exc
+                if go_pkg and not go_exe:
+                    raise RuntimeError(f"{primary_exc} On Termux, install Go for native builds via: pkg install golang") from primary_exc
             raise primary_exc
 
     def _install_exiftool_zip(self, tool: ToolSpec) -> dict[str, Any]:
@@ -1878,6 +1915,8 @@ class ToolManager:
                     "src_dir": str(Path(sys_exif).parent),
                 }
             if not shutil.which("perl"):
+                if is_termux():
+                    raise RuntimeError("Perl or ExifTool is required on Termux. Install via: pkg install exiftool perl")
                 raise RuntimeError("Perl (or system package `libimage-exiftool-perl`) is required to run ExifTool on Linux/macOS.")
             if pinned_ver:
                 ver = pinned_ver
@@ -2034,11 +2073,16 @@ class ToolManager:
         uv_exe = shutil.which("uv")
         rc = 1
         last_line = ""
+        termux = is_termux()
         if uv_exe:
             self._append_log(tool_id, f"Creating isolated Python venv using uv + {py_exec}...")
+            uv_venv_cmd = [uv_exe, "venv", "--seed"]
+            if termux:
+                uv_venv_cmd.append("--system-site-packages")
+            uv_venv_cmd.extend(["--python", py_exec, str(venv_dir)])
             rc, last_line = self._run_cmd(
                 tool_id,
-                [uv_exe, "venv", "--seed", "--python", py_exec, str(venv_dir)],
+                uv_venv_cmd,
                 timeout=120,
                 env_extra={"UV_CACHE_DIR": str(self.uv_cache_dir)},
             )
@@ -2046,9 +2090,14 @@ class ToolManager:
                 remove_tree_robust(venv_dir)
         if rc != 0:
             self._append_log(tool_id, f"Creating isolated Python venv using {py_exec}...")
-            rc, last_line = self._run_cmd(tool_id, [py_exec, "-m", "venv", str(venv_dir)], timeout=150)
+            py_venv_cmd = [py_exec, "-m", "venv"]
+            if termux:
+                py_venv_cmd.append("--system-site-packages")
+            py_venv_cmd.append(str(venv_dir))
+            rc, last_line = self._run_cmd(tool_id, py_venv_cmd, timeout=150)
         if rc != 0:
-            raise RuntimeError(f"Failed to create virtual environment ({last_line or f'exit {rc}'}). On Debian/Ubuntu install python3-venv.")
+            hint = "On Termux run: pkg install python" if termux else "On Debian/Ubuntu install python3-venv."
+            raise RuntimeError(f"Failed to create virtual environment ({last_line or f'exit {rc}'}). {hint}")
         venv_py = venv_bin(venv_dir, "python")
         if not venv_py.exists():
             raise RuntimeError(f"Virtual environment python missing at {venv_py}")
@@ -2099,7 +2148,13 @@ class ToolManager:
             pip_cmd.append(pkg_spec)
             rc, last_line = self._run_cmd(tool.id, pip_cmd, timeout=install_timeout)
         if rc != 0:
-            raise RuntimeError(f"pip install {pkg_spec} failed (exit {rc}): {last_line}")
+            hint = ""
+            if is_termux():
+                hint = (
+                    " On Termux, many ML/native wheels (torch, onnxruntime, ctranslate2) lack Android ARM64 builds; "
+                    "run `sh termux-setup.sh` to auto-configure Ubuntu ARM64 (proot-distro) with full wheel support."
+                )
+            raise RuntimeError(f"pip install {pkg_spec} failed (exit {rc}): {last_line}{hint}")
 
         exe_path = venv_bin(venv_dir, exe_name)
         version = self._probe_pip_version(venv_py, package) or pinned_ver

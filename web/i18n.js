@@ -80,7 +80,7 @@ const RU_EXACT = {
   "Lawful Use (Required)": "Законное использование (обязательно)",
   "Authorized & Lawful Use Only": "Только авторизованное и законное использование",
   "OSINT · Open-Source Launcher": "OSINT · Open-source лаунчер",
-  "Inspired by kali.org design · Windows & Linux ·": "Вдохновлено дизайном kali.org · Windows и Linux ·",
+  "Inspired by kali.org design · Windows, Linux & Termux ·": "Вдохновлено дизайном kali.org · Windows, Linux и Termux ·",
   "Open Security & Target Scope in Settings": "Открыть безопасность и область целей в настройках",
   "Open Downloads": "Открыть загрузки",
   "LIGHT": "СВЕТЛАЯ",
@@ -680,7 +680,8 @@ const RU_EXACT = {
   "License: MIT client (JustJuice55/tgden-api) · Hosted MCP": "Лицензия: MIT-клиент (JustJuice55/tgden-api) · Hosted MCP",
 
   // ===== Settings & Security =====
-  "Startup behavior, local BYOK API key vault, and Windows/Linux diagnostics.": "Поведение при запуске, локальное хранилище BYOK API-ключей и диагностика Windows/Linux.",
+  "Startup behavior, local BYOK API key vault, and Windows/Linux/Termux diagnostics.": "Поведение при запуске, локальное хранилище BYOK API-ключей и диагностика Windows/Linux/Termux.",
+  "Termux": "Termux",
   "Interface & Startup": "Интерфейс и запуск",
   "Display Mode": "Режим интерфейса",
   "Display mode": "Режим интерфейса",
@@ -1102,7 +1103,7 @@ const RU_EXACT = {
   "Keys are saved in data/api_keys.json (0600 on Linux) and passed only as environment variables when running this tool.": "Ключи хранятся в data/api_keys.json (с DPAPI-шифрованием на Windows / 0600 на Linux) и передаются только через переменные окружения.",
   "Official Source": "Официальный источник",
   "Optional keys": "Необязательные ключи",
-  "Python venv creation failed. On Linux install python3-venv; on Windows repair Python.": "Не удалось создать Python venv. На Linux установите python3-venv; на Windows восстановите Python.",
+  "Python venv creation failed. On Linux install python3-venv; on Termux run pkg install python; on Windows repair Python.": "Не удалось создать Python venv. На Linux установите python3-venv; в Termux выполните pkg install python; на Windows восстановите Python.",
   "Retry Connection": "Повторить подключение",
   "Return to Tools": "Вернуться к инструментам",
   "Runs SpiderFoot's own web server locally on 127.0.0.1.": "Запускает собственный веб-сервер SpiderFoot локально на 127.0.0.1.",
@@ -1485,6 +1486,7 @@ const RU_PATTERNS = [
   [/^OSV-5M: (.+)$/, "OSV-5M: $1"],
   [/^OCR: (.+)$/, "OCR: $1"],
   [/^ExifTool: (.+)$/, "ExifTool: $1"],
+  [/^FFmpeg: (.+)$/, (_m, st) => `FFmpeg: ${{ system: "система", missing: "нет" }[st] || st}`],
   [/^Smart VLM: (.+)$/, (_m, st) => {
     const map = { "OFF": "ВЫКЛ", "ON": "ВКЛ", "ON (manual)": "ВКЛ (вручную)" };
     return `Smart VLM: ${map[st] || st}`;

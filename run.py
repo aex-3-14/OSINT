@@ -13,10 +13,15 @@ import signal
 import sys
 import threading
 import time
-import webbrowser
 from pathlib import Path
 
-from app.platform_utils import can_open_browser, is_within
+from app.platform_utils import (
+    can_open_browser,
+    is_android_shared_storage,
+    is_within,
+    open_browser,
+    termux_prefix,
+)
 from app.server import ALLOWED_BIND_HOSTS, create_server
 
 _CONFINED_DIR_ENV_KEYS = (
@@ -65,6 +70,20 @@ def main() -> int:
 
     root = Path(__file__).resolve().parent
     data_dir = root / "data"
+    prefix = termux_prefix()
+    if prefix is not None:
+        tmp_dir = prefix / "tmp"
+        if tmp_dir.is_dir():
+            os.environ.setdefault("TMPDIR", str(tmp_dir))
+        cert_pem = prefix / "etc" / "tls" / "cert.pem"
+        if cert_pem.is_file():
+            os.environ.setdefault("SSL_CERT_FILE", str(cert_pem))
+        if is_android_shared_storage(data_dir):
+            print(
+                f"Warning: {data_dir} is on Android shared storage (usually mounted noexec). "
+                "Move this project into Termux home (e.g. ~/osint-workbench) so installed tools can execute.",
+                file=sys.stderr,
+            )
     if in_docker:
         _ensure_confined_dirs(data_dir)
     try:
@@ -111,10 +130,7 @@ def main() -> int:
     if not args.no_browser and not in_docker and can_open_browser():
         def _open() -> None:
             time.sleep(0.4)
-            try:
-                webbrowser.open(url)
-            except Exception:
-                pass
+            open_browser(url)
         threading.Thread(target=_open, daemon=True).start()
 
     try:

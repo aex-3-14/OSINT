@@ -14,6 +14,8 @@ import struct
 import threading
 import zlib
 
+from .platform_utils import termux_prefix
+
 # Standard Russian Cyrillic codepoints (А-Я, а-я, Ё, ё) plus ASCII 'A' sanity check.
 _REQUIRED_CYRILLIC_CPS: tuple[int, ...] = (
     0x0041,  # A
@@ -42,6 +44,29 @@ _POSIX_FONT_PAIRS: tuple[tuple[str, str], ...] = (
     ("/Library/Fonts/DejaVuSans.ttf", "/Library/Fonts/DejaVuSans-Bold.ttf"),
 )
 
+_ANDROID_FONT_PAIRS: tuple[tuple[str, str], ...] = (
+    ("/system/fonts/Roboto-Regular.ttf", "/system/fonts/Roboto-Bold.ttf"),
+    ("/system/fonts/RobotoStatic-Regular.ttf", "/system/fonts/RobotoStatic-Bold.ttf"),
+    ("/system/fonts/NotoSans-Regular.ttf", "/system/fonts/NotoSans-Bold.ttf"),
+    ("/system/fonts/DroidSans.ttf", "/system/fonts/DroidSans-Bold.ttf"),
+)
+
+
+def _posix_font_candidates() -> list[tuple[str, str]]:
+    """Return ordered POSIX, Termux, and Android TrueType font pair candidates."""
+    pairs: list[tuple[str, str]] = []
+    prefix = termux_prefix()
+    if prefix is not None:
+        base = prefix / "share" / "fonts"
+        pairs.extend([
+            (str(base / "TTF" / "DejaVuSans.ttf"), str(base / "TTF" / "DejaVuSans-Bold.ttf")),
+            (str(base / "truetype" / "dejavu" / "DejaVuSans.ttf"), str(base / "truetype" / "dejavu" / "DejaVuSans-Bold.ttf")),
+            (str(base / "TTF" / "LiberationSans-Regular.ttf"), str(base / "TTF" / "LiberationSans-Bold.ttf")),
+            (str(base / "noto" / "NotoSans-Regular.ttf"), str(base / "noto" / "NotoSans-Bold.ttf")),
+        ])
+    pairs.extend(_POSIX_FONT_PAIRS)
+    pairs.extend(_ANDROID_FONT_PAIRS)
+    return pairs
 _FONT_CACHE_LOCK = threading.Lock()
 _FONT_PAIR_CACHE: tuple[tuple[TTFontData, TTFontData] | None, bool] = (None, False)
 _FONT_DATA_CACHE: dict[Path, TTFontData] = {}
@@ -379,7 +404,7 @@ def find_cyrillic_ttf_pair() -> tuple[Path, Path] | None:
                 bold_p = win_fonts / bold_name
                 return reg_p, (bold_p if bold_p.is_file() else reg_p)
 
-    for reg_str, bold_str in _POSIX_FONT_PAIRS:
+    for reg_str, bold_str in _posix_font_candidates():
         reg_p = Path(reg_str)
         if reg_p.is_file():
             bold_p = Path(bold_str)
@@ -407,7 +432,7 @@ def load_cyrillic_pdf_fonts() -> tuple[TTFontData, TTFontData] | None:
             bold_p = win_fonts / bold_name
             if reg_p.is_file():
                 candidates.append((reg_p, bold_p if bold_p.is_file() else reg_p))
-    for reg_str, bold_str in _POSIX_FONT_PAIRS:
+    for reg_str, bold_str in _posix_font_candidates():
         reg_p = Path(reg_str)
         if reg_p.is_file():
             bold_p = Path(bold_str)

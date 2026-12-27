@@ -1,4 +1,4 @@
-"""Cross-platform OS helpers for Windows, Linux, and macOS (Python stdlib only)."""
+"""Cross-platform OS helpers for Windows, Linux, macOS, and Termux/Android (Python stdlib only)."""
 
 from __future__ import annotations
 
@@ -9,11 +9,14 @@ import platform
 import shutil
 import signal
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import urllib.parse
+import webbrowser
 from pathlib import Path
 from typing import Any
 
@@ -22,17 +25,76 @@ IS_WINDOWS = SYSTEM == "windows"
 IS_LINUX = SYSTEM == "linux"
 IS_MACOS = SYSTEM == "darwin"
 
+_TERMUX_DEFAULT_PREFIX = Path("/data/data/com.termux/files/usr")
+_ANDROID_SHARED_PREFIXES = ("/sdcard", "/storage/emulated", "/mnt/shared")
+_SAFE_SHEBANG_INTERPRETERS = frozenset({"perl", "sh", "bash", "python3", "python"})
+
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 CREATE_NEW_PROCESS_GROUP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
 
 
+def is_termux() -> bool:
+    """Return True when running inside Termux on Android."""
+    if os.environ.get("TERMUX_VERSION"):
+        return True
+    prefix = os.environ.get("PREFIX", "").replace("\\", "/")
+    if prefix.startswith("/data/data/com.termux/"):
+        return True
+    if "com.termux" in str(sys.executable or "").replace("\\", "/"):
+        return True
+    return False
+
+
+def is_android() -> bool:
+    """Return True when running on Android (including Termux or PEP 738 Android Python)."""
+    if platform.system().lower() == "android" or sys.platform == "android":
+        return True
+    if is_termux():
+        return True
+    return bool(os.environ.get("ANDROID_ROOT") and os.environ.get("ANDROID_DATA"))
+
+
+def termux_prefix() -> Path | None:
+    """Return the Termux $PREFIX path when running inside Termux, else None."""
+    if not is_termux():
+        return None
+    raw = os.environ.get("PREFIX", "").strip()
+    if raw:
+        cand = Path(raw)
+        if cand.is_dir():
+            return cand
+    if _TERMUX_DEFAULT_PREFIX.is_dir():
+        return _TERMUX_DEFAULT_PREFIX
+    return Path(raw) if raw else _TERMUX_DEFAULT_PREFIX
+
+
+def is_android_shared_storage(path: Path) -> bool:
+    """Return True if path resides on Android shared storage (commonly mounted noexec)."""
+    raw = str(path).replace("\\", "/").lower()
+    try:
+        resolved = str(path.resolve()).replace("\\", "/").lower()
+    except OSError:
+        resolved = raw
+    for candidate in (raw, resolved):
+        for prefix in _ANDROID_SHARED_PREFIXES:
+            if candidate == prefix or candidate.startswith(prefix + "/"):
+                return True
+    return False
+
+
+IS_TERMUX = is_termux()
+IS_ANDROID = is_android()
+
+
 def normalized_arch() -> str:
-    """Return normalized CPU architecture tag ('amd64', 'arm64', or '386')."""
+    """Return normalized CPU architecture tag ('amd64', 'arm64', 'arm', or '386')."""
     raw = (platform.machine() or "").lower()
     if raw in ("x86_64", "amd64", "x64"):
         return "amd64"
     if raw in ("aarch64", "arm64"):
         return "arm64"
+    if raw in ("armv7l", "armv8l", "armv6l", "armhf", "arm"):
+        return "arm"
     if raw in ("i386", "i686", "x86"):
         return "386"
     return raw or "amd64"
@@ -271,7 +333,12 @@ def release_asset_patterns(install_spec: dict[str, Any]) -> list[str]:
             r"windows.*(amd64|x86_64|x64)\.(zip|tar\.gz|tgz)$",
             r"windows.*\.(zip|tar\.gz|tgz)$",
         ]
-    os_tok = "linux" if IS_LINUX else "darwin"
+    if IS_LINUX or is_android() or is_termux():
+        os_tok = "linux"
+    elif IS_MACOS:
+        os_tok = "darwin"
+    else:
+        os_tok = "linux"
     override = install_spec.get(f"asset_patterns_{os_tok}")
     if override:
         return list(override)
@@ -280,17 +347,160 @@ def release_asset_patterns(install_spec: dict[str, Any]) -> list[str]:
             rf"{os_tok}[_-](arm64|aarch64)\.(tar\.gz|tgz|zip)$",
             rf"{os_tok}.*(arm64|aarch64)\.(tar\.gz|tgz|zip)$",
         ]
+    if arch == "arm":
+        return [
+            rf"{os_tok}[_-](armv7|armv6|armhf|arm)\.(tar\.gz|tgz|zip)$",
+            rf"{os_tok}.*(armv7|armv6|armhf|arm)\.(tar\.gz|tgz|zip)$",
+        ]
     return [
         rf"{os_tok}[_-](amd64|x86_64|x64)\.(tar\.gz|tgz|zip)$",
         rf"{os_tok}.*(amd64|x86_64|x64)\.(tar\.gz|tgz|zip)$",
     ]
 
 
+def elf_interpreter(path: Path) -> str | None:
+    """Return ELF PT_INTERP dynamic linker path, or None for static/non-ELF binaries."""
+    try:
+        with open(path, "rb") as fh:
+            ehdr = fh.read(64)
+            if len(ehdr) < 52 or ehdr[:4] != b"\x7fELF":
+                return None
+            ei_class = ehdr[4]
+            ei_data = ehdr[5]
+            if ei_data not in (1, 2):
+                return None
+            endian = "<" if ei_data == 1 else ">"
+            if ei_class == 2:
+                if len(ehdr) < 64:
+                    return None
+                e_phoff = struct.unpack_from(f"{endian}Q", ehdr, 32)[0]
+                e_phentsize, e_phnum = struct.unpack_from(f"{endian}HH", ehdr, 54)
+                min_ph = 56
+            elif ei_class == 1:
+                e_phoff = struct.unpack_from(f"{endian}I", ehdr, 28)[0]
+                e_phentsize, e_phnum = struct.unpack_from(f"{endian}HH", ehdr, 42)
+                min_ph = 32
+            else:
+                return None
+            if e_phnum == 0 or e_phnum > 128 or e_phentsize < min_ph or e_phentsize > 1024:
+                return None
+            fh.seek(e_phoff)
+            for _ in range(e_phnum):
+                phdr = fh.read(e_phentsize)
+                if len(phdr) < min_ph:
+                    return None
+                p_type = struct.unpack_from(f"{endian}I", phdr, 0)[0]
+                if p_type != 3:  # PT_INTERP
+                    continue
+                if ei_class == 2:
+                    p_offset = struct.unpack_from(f"{endian}Q", phdr, 8)[0]
+                    p_filesz = struct.unpack_from(f"{endian}Q", phdr, 32)[0]
+                else:
+                    p_offset = struct.unpack_from(f"{endian}I", phdr, 4)[0]
+                    p_filesz = struct.unpack_from(f"{endian}I", phdr, 16)[0]
+                if p_filesz == 0 or p_filesz > 512:
+                    return None
+                fh.seek(p_offset)
+                raw = fh.read(p_filesz).split(b"\x00", 1)[0]
+                interp = raw.decode("utf-8", errors="replace").strip()
+                return interp or None
+    except (OSError, struct.error):
+        return None
+    return None
+
+
+def is_incompatible_linux_elf(path: Path) -> str | None:
+    """On Android/Termux, return missing dynamic linker path if an ELF targets glibc/musl."""
+    if IS_WINDOWS or not (is_android() or is_termux()):
+        return None
+    interp = elf_interpreter(path)
+    if not interp:
+        return None
+    if interp.startswith("/system/bin/linker"):
+        return None
+    if Path(interp).exists():
+        return None
+    return interp
+
+
+def wrap_script_command(cmd: list[str]) -> list[str]:
+    """Invoke safe POSIX shebang scripts via PATH interpreter when the hardcoded path is missing.
+
+    On Termux, `/usr/bin/perl` and `/usr/bin/env` do not exist when `LD_PRELOAD` (termux-exec)
+    is stripped by `build_sanitized_env()`. Wrapping avoids mutating downloaded files or
+    allowing arbitrary `LD_PRELOAD` injection.
+    """
+    if IS_WINDOWS or not cmd:
+        return cmd
+    exe = Path(cmd[0])
+    try:
+        if not exe.is_file():
+            return cmd
+        with open(exe, "rb") as fh:
+            first_line = fh.readline(256)
+    except OSError:
+        return cmd
+    if not first_line.startswith(b"#!"):
+        return cmd
+    shebang = first_line[2:].decode("utf-8", errors="ignore").strip()
+    if not shebang:
+        return cmd
+    parts = shebang.split()
+    interp_path = parts[0]
+    interp_args = parts[1:]
+    if Path(interp_path).exists():
+        return cmd
+    interp_name = Path(interp_path).name.lower()
+    if interp_name == "env":
+        if not interp_args:
+            return cmd
+        target_name = interp_args[0]
+        extra_args = interp_args[1:]
+    else:
+        target_name = Path(interp_path).name
+        extra_args = interp_args
+    if target_name.lower() not in _SAFE_SHEBANG_INTERPRETERS:
+        return cmd
+    resolved = shutil.which(target_name)
+    if not resolved:
+        return cmd
+    return [resolved, *extra_args, *cmd]
+
+
 def can_open_browser() -> bool:
-    """Return True if opening a local desktop browser makes sense in this environment."""
+    """Return True if opening a local browser makes sense in this environment."""
     if IS_WINDOWS or IS_MACOS:
         return True
+    if is_termux():
+        return bool(shutil.which("termux-open-url") or shutil.which("xdg-open"))
     return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+
+
+def open_browser(url: str) -> bool:
+    """Open an http/https URL using termux-open-url on Termux or stdlib webbrowser elsewhere."""
+    clean = str(url or "").strip()
+    parsed = urllib.parse.urlparse(clean)
+    if clean.startswith("-") or parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+        return False
+    if is_termux():
+        termux_open = shutil.which("termux-open-url")
+        if termux_open:
+            try:
+                proc = subprocess.run(
+                    [termux_open, clean],
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    timeout=10,
+                    env=build_sanitized_env(allow_network=False),
+                )
+                if proc.returncode == 0:
+                    return True
+            except (OSError, subprocess.SubprocessError):
+                pass
+    try:
+        return bool(webbrowser.open(clean))
+    except Exception:
+        return False
 
 
 _SYS_SUMMARY_LOCK = threading.Lock()
@@ -307,6 +517,8 @@ def system_summary() -> dict[str, Any]:
     with _SYS_SUMMARY_LOCK:
         if _SYS_SUMMARY_CACHE and (now - _SYS_SUMMARY_CACHE[0]) < _SYS_SUMMARY_TTL_S:
             return dict(_SYS_SUMMARY_CACHE[1])
+    termux = is_termux()
+    prefix = termux_prefix()
     summary = {
         "os": platform.system(),
         "arch": normalized_arch(),
@@ -316,6 +528,10 @@ def system_summary() -> dict[str, Any]:
         "go_available": bool(shutil.which("go")),
         "perl_available": bool(shutil.which("perl")),
         "exiftool_system": bool(shutil.which("exiftool")),
+        "ffmpeg_system": bool(shutil.which("ffmpeg")) if termux else False,
+        "termux": termux,
+        "android": is_android(),
+        "termux_prefix": str(prefix) if prefix else "",
     }
     with _SYS_SUMMARY_LOCK:
         _SYS_SUMMARY_CACHE = (now, summary)
@@ -348,6 +564,15 @@ _BASE_ENV_ALLOW = frozenset({
     "XDG_RUNTIME_DIR",
     "DISPLAY",
     "WAYLAND_DISPLAY",
+    "PREFIX",
+    "ANDROID_ROOT",
+    "ANDROID_DATA",
+    "ANDROID_TZDATA_ROOT",
+    "ANDROID_I18N_ROOT",
+    "ANDROID_ART_ROOT",
+    "ANDROID_RUNTIME_ROOT",
+    "TERMUX_VERSION",
+    "EXTERNAL_STORAGE",
 })
 
 _WIN_ENV_ALLOW = frozenset({
@@ -460,6 +685,18 @@ def build_sanitized_env(
 
     _set_env_value(env, "PYTHONNOUSERSITE", "1")
     _set_env_value(env, "PYTHONIOENCODING", "utf-8")
+
+    prefix = termux_prefix()
+    if prefix is not None:
+        env.setdefault("PREFIX", str(prefix))
+        tmp_dir = prefix / "tmp"
+        if "TMPDIR" not in env and tmp_dir.is_dir():
+            env["TMPDIR"] = str(tmp_dir)
+        cert_pem = prefix / "etc" / "tls" / "cert.pem"
+        if "SSL_CERT_FILE" not in env and cert_pem.is_file():
+            env["SSL_CERT_FILE"] = str(cert_pem)
+        if for_installer and "GIT_SSL_CAINFO" not in env and cert_pem.is_file():
+            env["GIT_SSL_CAINFO"] = str(cert_pem)
 
     if not allow_network:
         _set_env_value(env, "HF_HUB_OFFLINE", "1")

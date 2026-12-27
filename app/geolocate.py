@@ -16,7 +16,7 @@ from pathlib import Path
 from collections.abc import Callable
 from typing import Any
 
-from .platform_utils import build_sanitized_env, popen_kwargs, run_hidden_kwargs, terminate_process_tree
+from .platform_utils import build_sanitized_env, popen_kwargs, run_hidden_kwargs, terminate_process_tree, wrap_script_command
 
 logger = logging.getLogger(__name__)
 
@@ -192,7 +192,7 @@ def map_links(lat: float, lon: float) -> dict[str, str]:
 
 def _extract_exif_with_exiftool(image_path: Path, exiftool_exe: str) -> dict[str, Any]:
     proc = subprocess.run(
-        [exiftool_exe, "-j", "-n", "-G", "--", str(image_path)],
+        wrap_script_command([exiftool_exe, "-j", "-n", "-G", "--", str(image_path)]),
         capture_output=True,
         text=True,
         encoding="utf-8",

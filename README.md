@@ -5,7 +5,7 @@
 <h1 align="center">OSINT Workbench</h1>
 
 <p align="center">
-  Cross-platform web GUI (Windows, Linux, macOS) that unifies <strong>36 open-source OSINT tools</strong> across 7 categories under one interface without copying or bundling upstream tool source code.
+  Cross-platform web GUI (Windows, Linux, macOS, Termux/Android) that unifies <strong>36 open-source OSINT tools</strong> across 7 categories under one interface without copying or bundling upstream tool source code.
 </p>
 
 <p align="center">
@@ -141,6 +141,30 @@ python run.py
 chmod +x start.sh
 ./start.sh
 ```
+
+**Termux (Android):**
+
+Keep the repository inside Termux home (`~/osint-workbench`), not on `/sdcard` or `/storage/emulated/0` (Android mounts shared storage `noexec`).
+
+```sh
+sh termux-setup.sh
+```
+
+By default, `termux-setup.sh` auto-provisions an isolated **Ubuntu 24.04 ARM64** (`proot-distro`, glibc, Python 3.12) runtime, installs all system and native ML dependencies, pre-installs and verifies **GeoCLIP** (with CPU PyTorch + OSV-5M Python deps), **RapidOCR**, and **faster-whisper** into isolated `data/proot-ubuntu/tools/` venvs, and launches the app with Android browser auto-open. On later runs, simply execute `sh start.sh` (it auto-enters the Ubuntu environment).
+
+Optional `termux-setup.sh` flags:
+- `--skip-ml` — Provision Ubuntu and system dependencies only (skip pre-installing the ML venvs).
+- `--with-osv5m` — Also download `osv5m/baseline` MIT weights (~1.5 GB; requires >= 4 GB free disk).
+- `--storage` — Run `termux-setup-storage` and expose `DCIM`, `Pictures`, `Download`, and `Movies` under `/root/` for Geo-Photo batch scans.
+- `--no-start` — Finish setup without launching the server.
+- `--port=PORT` — Forward a custom port to `start.sh` (default: `8787`).
+- `--native` — Lightweight native Termux mode without `proot-distro` (supports `--with-python-libs` and `--with-build-deps`; `GeoCLIP`, `OSV-5M`, `RapidOCR`, and `faster-whisper` usually lack Android ARM64 PyPI wheels in native mode).
+
+**Termux Notes:**
+- Ubuntu runtime data is stored in `data/proot-ubuntu/` so native Termux `data/` binaries/venvs are never mixed with glibc builds.
+- In `--native` mode, `start.sh` and `run.py` set `TMPDIR` (`$PREFIX/tmp`), `SSL_CERT_FILE` (`$PREFIX/etc/tls/cert.pem`), prefer native `FFmpeg`/`ExifTool`, wrap POSIX shebang scripts via `PATH` without relaxing `LD_PRELOAD` sanitization, and reject incompatible glibc/musl ELFs (falling back to system binaries or `go install`).
+- Cyrillic PDF exports use `fonts-dejavu-core` (Ubuntu mode) or Termux `ttf-dejavu` / Android `/system/fonts/Roboto-Regular.ttf` (native mode).
+- On phones, heavy ML inference runs on CPU (`int8`, `tiny`/`base` Whisper recommended to avoid Android OOM kills).
 
 **CLI Flags:**
 - `--host 127.0.0.1` — Bind address (default: `127.0.0.1`; `0.0.0.0` is intended only inside Docker when published strictly to host `127.0.0.1`).

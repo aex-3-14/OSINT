@@ -16,7 +16,7 @@ export function renderSettingsView(host, ctx, animate = false) {
   const { state, api, toast, navigate, renderMain, setUiMode, setFontScale, loadSearchMeta, openClearModal, openResetModal, securityCtx } = ctx;
   host.innerHTML = "";
   document.title = "Settings · OSINT";
-  host.appendChild(renderSubHero("Settings & API Keys", "Startup behavior, local BYOK API key vault, and Windows/Linux diagnostics."));
+  host.appendChild(renderSubHero("Settings & API Keys", "Startup behavior, local BYOK API key vault, and Windows/Linux/Termux diagnostics."));
 
   const autoCb = h("input", {
     type: "checkbox",
@@ -178,11 +178,15 @@ export function renderSettingsView(host, ctx, animate = false) {
     ]),
     h("div", { class: "meta-row" }, [
       h("span", { class: "badge badge-neutral", text: `${state.system.os || "OS"} ${state.system.arch || ""}`.trim() }),
+      state.system.termux ? h("span", { class: "badge badge-info", text: "Termux" }) : null,
       h("span", { class: "badge badge-neutral mono", text: `Py ${state.system.python_version || "?"}` }),
       h("span", { class: `badge ${state.system.git_available ? "badge-ok" : "badge-err"}`, text: `Git: ${state.system.git_available ? "ok" : "missing"}` }),
       h("span", { class: `badge ${state.system.go_available ? "badge-ok" : "badge-neutral"}`, text: `Go: ${state.system.go_available ? "ok" : "none"}` }),
       state.system.os !== "Windows"
         ? h("span", { class: `badge ${state.system.perl_available || state.system.exiftool_system ? "badge-ok" : "badge-warn"}`, text: `ExifTool/Perl: ${state.system.exiftool_system ? "system" : state.system.perl_available ? "perl ok" : "missing"}` })
+        : null,
+      state.system.termux
+        ? h("span", { class: `badge ${state.system.ffmpeg_system ? "badge-ok" : "badge-warn"}`, text: `FFmpeg: ${state.system.ffmpeg_system ? "system" : "missing"}` })
         : null,
     ]),
     state.geoCaps?.runtime

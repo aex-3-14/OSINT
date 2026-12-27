@@ -79,11 +79,13 @@ from .platform_utils import (
     IS_WINDOWS,
     build_sanitized_env,
     csv_safe_row,
+    is_termux,
     is_within,
     load_json_safe,
     popen_kwargs,
     run_hidden_kwargs,
     terminate_process_tree,
+    termux_prefix,
     write_private_json,
 )
 from .probability import safe_http_url
@@ -496,10 +498,33 @@ def _validate_batch_folder(folder_path: str, data_dir: Path) -> Path:
     data_res = data_dir.resolve()
     temp_res = Path(tempfile.gettempdir()).resolve()
     allowed_roots = [home_res, data_res, Path.cwd().resolve(), temp_res]
+    termux_shared_roots: list[Path] = []
+    if is_termux():
+        storage_home = home_res / "storage"
+        for sub_name in ("dcim", "pictures", "downloads", "movies"):
+            cand = storage_home / sub_name
+            if cand.exists():
+                try:
+                    res = cand.resolve()
+                except OSError:
+                    continue
+                if res != res.parent:
+                    allowed_roots.append(res)
+        shared_cand = storage_home / "shared"
+        if shared_cand.exists():
+            try:
+                shared_res = shared_cand.resolve()
+            except OSError:
+                shared_res = None
+            if shared_res is not None and shared_res != shared_res.parent:
+                allowed_roots.append(shared_res)
+                termux_shared_roots.append(shared_res)
     if not any(is_within(folder, root) for root in allowed_roots):
         raise ValueError("Batch folder must be inside your user profile, workspace, data, or temp directory.")
     if folder == home_res:
         raise ValueError("Scanning your entire home directory is not allowed. Choose a specific subfolder.")
+    if folder in termux_shared_roots:
+        raise ValueError("Scanning the entire Android shared storage root is not allowed. Choose a specific subfolder (e.g. ~/storage/dcim).")
     if folder == data_res:
         raise ValueError("Scanning the application data root directory is not allowed. Choose a specific subfolder.")
     if is_within(folder, home_res) and not is_within(folder, temp_res):
@@ -518,6 +543,9 @@ def _validate_batch_folder(folder_path: str, data_dir: Path) -> Path:
         ]
     else:
         blocked = [Path(p) for p in ("/etc", "/proc", "/sys", "/dev", "/var", "/usr", "/bin", "/sbin", "/boot")]
+        prefix = termux_prefix()
+        if prefix is not None:
+            blocked.extend(prefix / sub for sub in ("bin", "etc", "include", "lib", "libexec", "share", "var"))
     for bad in blocked:
         try:
             bad_res = bad.resolve()
@@ -1697,8 +1725,12 @@ class GeoPhotoManager:
                     if not base_py:
                         raise RuntimeError("Python interpreter not found to create RapidOCR venv.")
                     venv_dir.parent.mkdir(parents=True, exist_ok=True)
+                    venv_cmd = [base_py, "-m", "venv"]
+                    if is_termux():
+                        venv_cmd.append("--system-site-packages")
+                    venv_cmd.append(str(venv_dir))
                     subprocess.run(
-                        [base_py, "-m", "venv", str(venv_dir)],
+                        venv_cmd,
                         check=True,
                         capture_output=True,
                         text=True,
