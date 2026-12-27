@@ -23,7 +23,7 @@
 | **Linux** | `x86_64`, `arm64` | Full support | `./start.sh` |
 | **macOS** | Apple Silicon (`arm64`), Intel (`x86_64`) | Full support | `./start.sh` (system `FFmpeg` fallback) |
 | **Docker** | `linux/amd64`, `linux/arm64` | Full support (isolated) | `docker compose up --build` |
-| **Android (Termux)** | `arm64` (`aarch64`) | Supported via setup script (untested on device) | `sh termux-setup.sh` (Ubuntu 24.04 `proot-distro`, CPU ML included; 6+ GB free disk) |
+| **Android (Termux)** | `arm64` (`aarch64`) | Supported via setup script | `sh termux-setup.sh` (Ubuntu 24.04 `proot-distro`, CPU ML included; 6+ GB free disk) |
 | **Android (Termux, `--native`)** | `arm64`, `arm` | Partial (CLI/web tools only) | `sh termux-setup.sh --native` (`GeoCLIP`, `OSV-5M`, `RapidOCR`, `faster-whisper` lack stock Android PyPI wheels; `arm` has limited binaries) |
 | **iOS / iPadOS** | — | Not supported | No local Python/CLI subprocess runtime |
 
