@@ -15,6 +15,20 @@
   <img alt="Zero External Runtime Dependencies" src="https://img.shields.io/badge/Backend-Pure%20Stdlib-fea44c?style=flat-square" />
 </p>
 
+## Supported OS
+
+| OS | Architecture | Status | How to Run |
+| --- | --- | --- | --- |
+| **Windows 10/11** | `x86_64`, `arm64` | Full support | `start.bat` or `python run.py` |
+| **Linux** | `x86_64`, `arm64` | Full support | `./start.sh` |
+| **macOS** | Apple Silicon (`arm64`), Intel (`x86_64`) | Full support | `./start.sh` (system `FFmpeg` fallback) |
+| **Docker** | `linux/amd64`, `linux/arm64` | Full support (isolated) | `docker compose up --build` |
+| **Android (Termux)** | `arm64` (`aarch64`) | Supported via setup script (untested on device) | `sh termux-setup.sh` (Ubuntu 24.04 `proot-distro`, CPU ML included; 6+ GB free disk) |
+| **Android (Termux, `--native`)** | `arm64`, `arm` | Partial (CLI/web tools only) | `sh termux-setup.sh --native` (`GeoCLIP`, `OSV-5M`, `RapidOCR`, `faster-whisper` lack stock Android PyPI wheels; `arm` has limited binaries) |
+| **iOS / iPadOS** | — | Not supported | No local Python/CLI subprocess runtime |
+
+> **Requirements:** Python 3.10+, Git, and internet access for runtime tool downloads (plus Perl/ExifTool outside Windows). Optional heavy media/AI engines (`GeoCLIP`, `OSV-5M`, `FFmpeg`, `faster-whisper`) need 4–6+ GB free disk space; CUDA GPU acceleration is optional on desktop NVIDIA systems and unavailable on Android.
+
 ---
 
 ## Key Capabilities
