@@ -1514,15 +1514,24 @@ document.addEventListener("click", (e) => {
   if (els.notifPopover && !els.notifPopover.classList.contains("hidden") && !els.notifPopover.contains(e.target) && e.target !== els.notifBtn) {
     els.notifPopover.classList.add("hidden");
   }
+  if (els.siteHeader?.classList.contains("nav-open") && !els.siteHeader.contains(e.target)) {
+    els.siteHeader.classList.remove("nav-open");
+  }
 });
 els.mobileMenuBtn?.addEventListener("click", () => els.siteHeader?.classList.toggle("nav-open"));
+const syncThemeColor = (theme) => {
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute("content", theme === "light" ? "#0f2544" : "#060a10");
+};
 if (els.themeToggle) {
   const savedTheme = storageGet("osint-theme", "dark");
   document.documentElement.setAttribute("data-theme", savedTheme);
+  syncThemeColor(savedTheme);
   els.themeToggle.checked = savedTheme === "dark";
   els.themeToggle.addEventListener("change", () => {
     const next = els.themeToggle.checked ? "dark" : "light";
     document.documentElement.setAttribute("data-theme", next);
+    syncThemeColor(next);
     storageSet("osint-theme", next);
   });
 }
@@ -1567,6 +1576,8 @@ window.addEventListener("keydown", (e) => {
       els.notifPopover.classList.add("hidden");
     } else if (!els.consentBackdrop?.classList.contains("hidden")) {
       closeConsentModal();
+    } else if (els.siteHeader?.classList.contains("nav-open")) {
+      els.siteHeader.classList.remove("nav-open");
     }
   }
 });

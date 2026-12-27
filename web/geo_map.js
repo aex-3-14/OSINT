@@ -471,12 +471,14 @@ export function createGeoMap(opts = {}) {
     panState = null;
     window.removeEventListener("pointermove", onPanMove);
     window.removeEventListener("pointerup", onPanUp);
+    window.removeEventListener("pointercancel", onPanUp);
   };
   stage.addEventListener("pointerdown", (e) => {
     if (e.target.closest(".geomap-ctrl-tl, .geomap-ctrl-tr, .geomap-popup, .geomap-split-handle, .geomap-pin")) return;
     panState = { sx: e.clientX, sy: e.clientY, lat: centerLat, lon: centerLon };
     window.addEventListener("pointermove", onPanMove);
     window.addEventListener("pointerup", onPanUp);
+    window.addEventListener("pointercancel", onPanUp);
   });
 
   // Wheel zoom
@@ -504,12 +506,14 @@ export function createGeoMap(opts = {}) {
     splitDragging = false;
     window.removeEventListener("pointermove", onSplitMove);
     window.removeEventListener("pointerup", onSplitUp);
+    window.removeEventListener("pointercancel", onSplitUp);
   };
   splitHandle.addEventListener("pointerdown", (e) => {
     e.stopPropagation();
     splitDragging = true;
     window.addEventListener("pointermove", onSplitMove);
     window.addEventListener("pointerup", onSplitUp);
+    window.addEventListener("pointercancel", onSplitUp);
   });
 
   // Resize observer keeps tiles crisp after layout shifts
